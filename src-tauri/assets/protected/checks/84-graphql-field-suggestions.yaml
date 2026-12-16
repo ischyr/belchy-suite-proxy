@@ -1,0 +1,12 @@
+id: graphql-field-suggestions
+name: GraphQL field suggestions leak the schema
+type: passive
+severity: low
+confidence: firm
+tags: [graphql, info-disclosure]
+description: GraphQL error messages suggest valid field or type names ("Did you mean …"). Even with introspection disabled, an attacker can rebuild the schema by guessing (e.g. with Clairvoyance).
+remediation: Turn off field suggestions in production (e.g. graphql-armor / disableSuggestions, or masking validation errors).
+match:
+  - where: response.body
+    regex: '"message"\s*:\s*"(Cannot query field (?:[^"\\]|\\.){0,160}?Did you mean(?:[^"\\]|\\.){0,200})"'
+report: "{{match}}"

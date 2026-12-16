@@ -1,0 +1,14 @@
+id: source-map-exposed
+name: JavaScript source map referenced
+type: passive
+severity: info
+confidence: firm
+tags: [info-disclosure, javascript]
+description: A JavaScript file points to its source map. If the map is reachable it rebuilds the original source code — comments, internal routes, feature flags and sometimes secrets — which makes the client much easier to study.
+remediation: Don't publish source maps to production (or restrict them to internal networks).
+match:
+  - where: response.header.content-type
+    contains: "javascript"
+  - where: response.body
+    regex: '//[#@]\s*sourceMappingURL=([^\s''"]+\.map)'
+report: "Source map: {{match}} — open it (JS recon reads it) to recover the original code."

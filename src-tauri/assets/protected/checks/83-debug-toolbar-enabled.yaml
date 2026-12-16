@@ -1,0 +1,18 @@
+id: debug-toolbar-enabled
+name: Debug toolbar / profiler enabled
+type: passive
+severity: medium
+confidence: firm
+tags: [misconfiguration, info-disclosure]
+condition: any
+description: A development profiler is switched on (Symfony web profiler, Laravel Debugbar, Django Debug Toolbar, Rails mini-profiler, ASP.NET MiniProfiler). Its pages expose queries, request data, session contents, environment variables and sometimes credentials.
+remediation: Disable debug toolbars and profilers in production builds.
+match:
+  - where: response.header.x-debug-token-link
+    regex: '(.+)'
+  - where: response.header.x-debug-token
+    regex: '(.+)'
+  - where: response.body
+    regex: '(phpdebugbar-|PhpDebugBar\.|id="djDebug"|djdt-|class="sf-toolbar|/_profiler/|mini-profiler-resources|MiniProfiler\.init)'
+    case_sensitive: true
+report: "Profiler: {{match}}"

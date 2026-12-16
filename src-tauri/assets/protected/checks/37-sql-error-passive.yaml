@@ -1,0 +1,13 @@
+
+id: sql-error-passive
+name: Database error in a response
+type: passive
+severity: medium
+confidence: tentative
+tags: [injection, info-disclosure]
+description: A response contains a database error message. It discloses the database and query structure and often points at an injectable parameter.
+remediation: Catch database errors and return generic errors; use parameterised queries.
+match:
+  - where: response.body
+    regex: '(You have an error in your SQL syntax|SQLSTATE\[[0-9A-Z]{5}\]|Unclosed quotation mark after the character string|quoted string not properly terminated|pg_query\(\): Query failed|PSQLException|SQLiteException|System\.Data\.SqlClient\.SqlException|com\.mysql\.jdbc\.exceptions)'
+report: "Database error: {{match}}"

@@ -1,0 +1,20 @@
+
+id: exposed-svn
+name: Exposed Subversion metadata
+type: active
+run_for: host
+severity: high
+confidence: firm
+tags: [info-disclosure, source]
+description: The .svn folder is served; source code and file listings can usually be recovered from it.
+remediation: Block /.svn/ on the server, or deploy without version-control folders.
+request:
+  method: GET
+  path: /.svn/wc.db
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    contains: "SQLite format 3"
+    case_sensitive: true
+report: "{{host}}/.svn/wc.db is readable"

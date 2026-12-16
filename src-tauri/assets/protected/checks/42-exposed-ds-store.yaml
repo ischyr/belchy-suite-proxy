@@ -1,0 +1,20 @@
+
+id: exposed-ds-store
+name: Exposed .DS_Store file
+type: active
+run_for: host
+severity: low
+confidence: firm
+tags: [info-disclosure]
+description: A macOS .DS_Store file is served; it lists the names of files and folders in the directory, including ones not linked anywhere.
+remediation: Delete .DS_Store files from the web root and block them on the server.
+request:
+  method: GET
+  path: /.DS_Store
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    contains: "Bud1"
+    case_sensitive: true
+report: "{{host}}/.DS_Store is readable"

@@ -1,0 +1,28 @@
+
+id: command-injection
+name: OS command injection
+type: active
+run_for: parameter
+severity: high
+confidence: firm
+tags: [injection, rce]
+description: |
+  The parameter is passed to a system shell. The payload asks the shell to
+  print the result of an arithmetic expression; the computed value only appears
+  in the response if the command actually ran (a reflected payload would still
+  show the literal expression).
+remediation: Never pass user input to a shell. Use parameterised process APIs and a strict argument allow-list.
+payloads:
+  - ";echo blchy$((1336+1))end"
+  - "|echo blchy$((1336+1))end"
+  - "&echo blchy$((1336+1))end"
+  - "`echo blchy$((1336+1))end`"
+  - "$(echo blchy$((1336+1))end)"
+  - "';echo blchy$((1336+1))end;'"
+  - "\";echo blchy$((1336+1))end;\""
+insert: append
+match:
+  - where: response.body
+    contains: "blchy1337end"
+    absent_in_baseline: true
+report: "{{param}} executed an injected shell command (the server computed blchy1337end)."

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Belchy Setup</title>
+  <link rel="stylesheet" href="setup.css">
+  <script type="module" src="setup.js"></script>
+</head>
+<body>
+  <div id="titlebar" data-tauri-drag-region>
+    <span class="tb-logo" data-tauri-drag-region></span>
+    <span class="tb-title" id="tb-title" data-tauri-drag-region>Belchy Setup</span>
+    <div class="tb-spacer" data-tauri-drag-region></div>
+    <button class="tb-btn" id="tb-min" title="Minimize" tabindex="-1">
+      <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2 6h8"/></svg>
+    </button>
+    <button class="tb-btn close" id="tb-close" title="Close" tabindex="-1">
+      <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+    </button>
+  </div>
+  <div id="shell">
+    <aside id="hero">
+      <div class="hero-glow"></div>
+      <div class="hero-grid"></div>
+      <div class="hero-brand">
+        <div class="hero-logo"></div>
+        <div class="hero-name">Belchy</div>
+        <div class="hero-tag">Intercepting proxy for web security testing</div>
+        <span class="hero-ver" id="hero-ver"></span>
+      </div>
+      <ol id="steps"></ol>
+      <div class="hero-foot" id="hero-foot"></div>
+    </aside>
+    <main id="main">
+      <section id="page"></section>
+      <footer id="foot">
+        <span id="foot-meta"></span>
+        <div class="foot-btns" id="foot-btns"></div>
+      </footer>
+    </main>
+  </div>
+  <div id="overlay"></div>
+</body>
+</html>

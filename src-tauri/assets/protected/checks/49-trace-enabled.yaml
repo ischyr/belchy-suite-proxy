@@ -1,0 +1,20 @@
+
+id: trace-enabled
+name: HTTP TRACE method enabled
+type: active
+run_for: host
+severity: low
+confidence: firm
+tags: [misconfiguration]
+description: The server echoes TRACE requests. Combined with other flaws it can expose headers such as cookies (cross-site tracing).
+remediation: Disable the TRACE method on the web server and any proxies.
+request:
+  method: TRACE
+  path: /
+  headers: ["X-Belchy-Trace: blchy{{random}}"]
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    contains: "blchy{{random}}"
+report: "{{host}} answers TRACE and echoes the request"

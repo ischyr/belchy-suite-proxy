@@ -1,0 +1,17 @@
+
+id: cacheable-with-cookie
+name: Cacheable response sets a cookie
+type: passive
+run_for: host
+severity: low
+confidence: tentative
+tags: [cache]
+condition: all
+description: A response that sets a cookie is also marked cacheable, so a shared cache could store and serve one user's personalised response (or cookie) to another (cache deception/poisoning).
+remediation: Mark responses that set cookies or vary per user as Cache-Control private, no-store.
+match:
+  - where: response.header.cache-control
+    regex: '(?i)(public|max-age=[1-9])'
+  - where: response.header.set-cookie
+    exists: true
+report: "{{host}} returns a cacheable response that also sets a cookie."

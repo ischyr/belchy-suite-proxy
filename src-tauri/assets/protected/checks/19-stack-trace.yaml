@@ -1,0 +1,13 @@
+
+id: stack-trace
+name: Stack trace / verbose error disclosed
+type: passive
+severity: medium
+confidence: firm
+tags: [info-disclosure]
+description: The response leaks a language or framework stack trace, which reveals internal paths, library versions and sometimes query fragments.
+remediation: Turn off debug mode in production and return generic error pages.
+match:
+  - where: response.body
+    regex: '(?i)(Traceback \(most recent call last\)|\.(java|rb|py|php):\d+\)?|System\.[A-Za-z.]+Exception|ORA-\d{5}|PHP (Warning|Fatal error|Parse error|Notice):|Microsoft OLE DB Provider|org\.springframework\.|Werkzeug Debugger|Whoops, looks like something went wrong|Undefined (index|variable|array key))'
+report: "The response leaks a stack trace or verbose error: {{match}}"

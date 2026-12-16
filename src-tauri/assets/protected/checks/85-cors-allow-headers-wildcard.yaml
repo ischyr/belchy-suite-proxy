@@ -1,0 +1,16 @@
+id: cors-allow-headers-wildcard
+name: CORS allows any request header with credentials
+type: passive
+severity: low
+confidence: tentative
+tags: [cors]
+description: A CORS response allows credentials and every request header (or lists Authorization) for a specific origin. Combined with a permissive origin check, other sites can make fully authenticated, custom-header requests and read the answer.
+remediation: Allow only the headers the front end needs, and only for an exact allow-list of origins; never reflect the request's Origin.
+match:
+  - where: response.header.access-control-allow-credentials
+    regex: 'true'
+  - where: response.header.access-control-allow-headers
+    regex: '(\*|authorization)'
+  - where: response.header.access-control-allow-origin
+    not_equals: "null"
+report: "Credentialed CORS allows headers: {{match}} — check which origins are trusted (CORS page)."

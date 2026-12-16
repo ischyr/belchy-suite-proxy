@@ -1,0 +1,23 @@
+
+id: cache-poisoning-unkeyed-header
+name: Web cache poisoning candidate (unkeyed header reflected)
+type: active
+run_for: parameter
+severity: medium
+confidence: tentative
+tags: [cache-poisoning, cache]
+description: A request header that is usually not part of the cache key was reflected into the response body. If the response is cached, an attacker can poison it for every other visitor. Confirm by checking whether the reflected value is served from cache (X-Cache / Age / CF-Cache-Status) to a second, clean request.
+remediation: Do not reflect unkeyed request headers into responses; add any header you must reflect to the cache key, or mark such responses no-store.
+headers:
+  - "X-Forwarded-Host"
+  - "X-Forwarded-Scheme"
+  - "X-Forwarded-Prefix"
+  - "X-Original-URL"
+payloads:
+  - "belchy{{random}}.cache.invalid"
+insert: replace
+match:
+  - where: response.body
+    contains: "belchy{{random}}.cache.invalid"
+    absent_in_baseline: true
+report: "An unkeyed request header was reflected into the body ({{match}}) — web cache poisoning candidate; confirm it is cached."

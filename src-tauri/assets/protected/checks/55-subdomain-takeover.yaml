@@ -1,0 +1,37 @@
+
+id: subdomain-takeover
+name: Subdomain takeover fingerprint
+type: passive
+run_for: host
+severity: high
+confidence: tentative
+tags: [subdomain-takeover]
+description: The response matches the "unclaimed resource" page of a hosting provider (S3, GitHub Pages, Heroku, Fastly, Azure, Shopify and others). If a CNAME still points here but the resource is unclaimed, an attacker can register it and take over the subdomain.
+remediation: Remove the dangling DNS record, or re-claim the resource on the provider. Audit CNAMEs that point at third-party services.
+condition: any
+match:
+  - where: response.body
+    contains: "NoSuchBucket"
+  - where: response.body
+    contains: "The specified bucket does not exist"
+  - where: response.body
+    contains: "There isn't a GitHub Pages site here"
+  - where: response.body
+    contains: "no-such-app.html"
+  - where: response.body
+    contains: "Fastly error: unknown domain"
+  - where: response.body
+    contains: "The feed has not been found"
+  - where: response.body
+    contains: "Sorry, this shop is currently unavailable"
+  - where: response.body
+    contains: "Do you want to register"
+  - where: response.body
+    contains: "project not found"
+  - where: response.body
+    contains: "Repository not found"
+  - where: response.body
+    contains: "This UserVoice subdomain is currently available"
+  - where: response.body
+    contains: "Domain uses DO name servers with no records"
+report: "{{host}} returns a provider 'unclaimed resource' page ({{match}}) — possible subdomain takeover."

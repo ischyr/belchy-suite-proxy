@@ -1,0 +1,15 @@
+id: source-code-disclosure
+name: Server-side source code in a response
+type: passive
+severity: medium
+confidence: firm
+tags: [info-disclosure]
+description: The response contains unprocessed server-side code (PHP, JSP, ColdFusion or a script with a shebang). The server returned a script instead of running it, which can leak logic, file paths and credentials.
+remediation: Make sure server-side files are always executed, never served raw (check the handler mapping and file extensions), and remove source and backup files from the web root.
+match:
+  - where: response.header.content-type
+    not_regex: 'javascript|css'
+  - where: response.body
+    regex: '(?m)(<\?php\s|<%@\s*(?:page|taglib|import)\b|<cfquery\b|\A#!/usr/bin/(?:env\s+)?(?:python[0-9.]*|perl|ruby|php|node|bash|sh)\b)'
+    case_sensitive: true
+report: "Unprocessed source: {{match}}"

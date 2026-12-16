@@ -1,0 +1,23 @@
+
+id: ldap-injection
+name: LDAP injection
+type: active
+run_for: parameter
+severity: high
+confidence: firm
+tags: [ldap, injection]
+description: A special character in the parameter reached an LDAP query and broke its filter syntax, producing an LDAP error. An attacker can tamper with the directory filter to bypass authentication or read other entries.
+remediation: Escape LDAP special characters (( ) * \ NUL / ) per RFC 4515, or use a parameterised directory API and allow-list input.
+payloads:
+  - "*"
+  - "*)(uid=*))(|(uid=*"
+  - "*))(|(objectClass=*"
+  - "admin*)((|userPassword=*)"
+  - ")(cn=*)"
+  - "*()|%26'"
+insert: replace
+match:
+  - where: response.body
+    regex: '(?i)(javax\.naming\.|LDAP: error code|com\.sun\.jndi\.ldap|Invalid DN syntax|supplied argument is not a valid ldap|ldap_search|AcceptSecurityContext|LDAPException|protocol error occurred|bad search filter|Size limit exceeded|com\.novell\.ldap|System\.DirectoryServices)'
+    absent_in_baseline: true
+report: "{{param}} broke an LDAP filter: {{match}}"

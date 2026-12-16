@@ -1,0 +1,19 @@
+
+id: aspnet-diagnostics-exposed
+name: ASP.NET error log / trace exposed
+type: active
+run_for: host
+severity: high
+confidence: certain
+tags: [info-disclosure, aspnet]
+description: elmah.axd shows logged exceptions with full request details (cookies, form values, session ids).
+remediation: Restrict elmah.axd / trace.axd to administrators or remove them in production.
+request:
+  method: GET
+  path: /elmah.axd
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    contains: "Error Log for"
+report: "{{host}}/elmah.axd is readable"

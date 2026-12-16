@@ -1,0 +1,22 @@
+
+id: command-injection-time
+name: OS command injection (time-based)
+type: active
+run_for: parameter
+severity: high
+confidence: tentative
+tags: [injection, rce]
+description: A blind command injection — the injected sleep/ping delayed the response by about six seconds.
+remediation: Never pass user input to a shell. Use parameterised process APIs and a strict argument allow-list.
+payloads:
+  - ";sleep 6"
+  - "|sleep 6"
+  - "`sleep 6`"
+  - "$(sleep 6)"
+  - "& ping -n 7 127.0.0.1 &"
+  - "| ping -n 7 127.0.0.1"
+insert: append
+match:
+  - where: response.time
+    greater_than: 5500
+report: "{{payload}} in {{param}} delayed the response to {{match}} ms (blind command injection)."

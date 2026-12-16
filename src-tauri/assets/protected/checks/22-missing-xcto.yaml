@@ -1,0 +1,14 @@
+
+id: missing-xcto
+name: X-Content-Type-Options header missing
+type: passive
+run_for: host
+severity: low
+confidence: firm
+tags: [headers]
+description: Without X-Content-Type-Options nosniff, browsers may MIME-sniff responses and execute them as a different content type.
+remediation: Send X-Content-Type-Options nosniff on all responses.
+match:
+  - where: response.header.x-content-type-options
+    not_contains: "nosniff"
+report: "{{host}} does not set X-Content-Type-Options nosniff."

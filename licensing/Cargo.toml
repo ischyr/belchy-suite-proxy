@@ -1,0 +1,21 @@
+[package]
+name = "belchy-licensegen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Owner-only CLI to mint Belchy license keys and sign machine activations. Keep issuer.key secret; never commit it."
+
+[lib]
+name = "belchy_licensegen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "belchy-licensegen"
+path = "src/main.rs"
+
+[dependencies]
+license-core = { path = "../license-core" }
+clap = { version = "4", features = ["derive"] }
+base64 = "0.22"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }

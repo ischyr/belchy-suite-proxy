@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Belchy — Client certificate</title>
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/certpick.js"></script>
+</head>
+<body class="cp-window">
+  <div id="titlebar" data-tauri-drag-region>
+    <div class="tb-left" data-tauri-drag-region>
+      <div class="tb-logo" data-icon="logo" data-tauri-drag-region></div>
+      <span class="tb-title" data-tauri-drag-region>Belchy — Client certificate</span>
+    </div>
+    <div class="tb-controls">
+      <button class="tb-btn close" id="tb-close" title="Close (don't send a certificate)" aria-label="Close">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <main class="cp-main">
+    <div class="cp-head">
+      <span class="cp-icon" data-icon="cert"></span>
+      <div class="cp-question"><b id="host">…</b> has requested that you identify yourself with a certificate:</div>
+    </div>
+
+    <div class="cp-list" id="list"><div class="cp-empty">Reading your certificates…</div></div>
+
+    <div class="cp-details card" id="details" hidden>
+      <div class="card-head"><span class="card-title">Details of selected certificate</span></div>
+      <div class="card-body">
+        <dl class="cp-dl">
+          <dt>Issued to</dt><dd id="d-subject"></dd>
+          <dt>Serial number</dt><dd id="d-serial" class="mono"></dd>
+          <dt>Valid</dt><dd id="d-valid"></dd>
+          <dt>Issued by</dt><dd id="d-issuer"></dd>
+          <dt>Key</dt><dd id="d-algo"></dd>
+          <dt>Stored on</dt><dd id="d-store"></dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="cp-options">
+      <label class="cp-remember">Remember this decision
+        <select class="input select" id="remember">
+          <option value="session">For this session</option>
+          <option value="always">Always (save in Settings)</option>
+        </select>
+      </label>
+      <label class="cp-check" title="Older RSA tokens can't make the RSA-PSS signature TLS 1.3 needs. Belchy also falls back to TLS 1.2 by itself if that happens.">
+        <input type="checkbox" id="tls12"> Token signs only PKCS#1 v1.5 — use TLS 1.2
+      </label>
+    </div>
+
+    <div class="cp-status" id="status"></div>
+
+    <div class="cp-actions">
+      <button class="btn" id="refresh" title="Plug in the token, wait for Windows to see it, then refresh">Refresh</button>
+      <div class="spacer"></div>
+      <button class="btn" id="decline">Don't send a certificate</button>
+      <button class="btn primary" id="ok" disabled>OK</button>
+    </div>
+  </main>
+</body>
+</html>

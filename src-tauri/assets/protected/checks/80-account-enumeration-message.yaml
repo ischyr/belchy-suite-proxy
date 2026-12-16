@@ -1,0 +1,16 @@
+id: account-enumeration-message
+name: Login or reset message reveals whether an account exists
+type: passive
+severity: low
+confidence: tentative
+tags: [auth, enumeration]
+description: An authentication or password-reset response says specifically that the user is unknown or that only the password was wrong. An attacker can use the difference to build a list of valid accounts for password spraying or phishing.
+remediation: Return one generic message ("invalid credentials" / "if the account exists, we sent an e-mail") for every failure, with the same status code and timing.
+match:
+  - where: request.method
+    equals: POST
+  - where: request.path
+    regex: '(?:log-?in|sign-?in|auth|session|token|forgot|reset|password|recover)'
+  - where: response.body
+    regex: '((?:user(?:name)?|account|e-?mail)\s+(?:does not|doesn''t|do not)\s+exist|no\s+(?:such\s+)?(?:user|account)\s+(?:found|exists|with)|(?:user(?:name)?|account|e-?mail(?: address)?)\s+(?:was\s+)?not\s+(?:found|registered|recogni[sz]ed)|unknown\s+(?:user(?:name)?|e-?mail|account)|(?:incorrect|invalid|wrong)\s+password\b|this\s+e-?mail\s+is\s+not\s+(?:associated|linked|registered))'
+report: "Message: {{match}}"

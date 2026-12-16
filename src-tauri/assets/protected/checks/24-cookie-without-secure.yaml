@@ -1,0 +1,19 @@
+
+id: cookie-without-secure
+name: Cookie set without the Secure flag (HTTPS)
+type: passive
+run_for: host
+severity: low
+confidence: firm
+tags: [cookies]
+condition: all
+description: A cookie is set over HTTPS without the Secure flag, so the browser will also send it over plain HTTP where it can be captured.
+remediation: Add the Secure attribute to every cookie set over HTTPS.
+match:
+  - where: request.url
+    contains: "https://"
+  - where: response.header.set-cookie
+    exists: true
+  - where: response.header.set-cookie
+    not_regex: '(?i);\s*secure'
+report: "{{host}} sets a cookie over HTTPS without the Secure flag."

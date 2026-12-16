@@ -1,0 +1,21 @@
+
+id: exposed-env
+name: Exposed .env file
+type: active
+run_for: host
+severity: high
+confidence: firm
+description: The site serves a .env file, which typically holds database passwords and API keys.
+remediation: Keep .env outside the web root and block dotfiles.
+request:
+  method: GET
+  path: /.env
+match:
+  - where: response.status
+    equals: 200
+  - where: response.header.content-type
+    not_contains: html
+  - where: response.body
+    regex: '(?m)^[A-Z][A-Z0-9_]{2,}=.+'
+    case_sensitive: true
+report: "{{host}}/.env is readable, e.g. {{match}}"

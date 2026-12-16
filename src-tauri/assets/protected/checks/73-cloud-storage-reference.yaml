@@ -1,0 +1,13 @@
+id: cloud-storage-reference
+name: Cloud storage bucket referenced
+type: passive
+run_for: host
+severity: info
+confidence: firm
+tags: [cloud, discovery]
+description: The application uses a cloud storage bucket or database (Amazon S3, Azure Blob, Google Cloud Storage, Firebase, DigitalOcean Spaces). Misconfigured buckets often allow public listing, reading or even writing.
+remediation: Check the bucket allows no anonymous listing or writing, and that only intended objects are public.
+match:
+  - where: response.body
+    regex: '((?:[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\.)?s3[.-](?:[a-z0-9-]+\.)?amazonaws\.com(?:/[a-z0-9][a-z0-9._-]{2,62})?|[a-z0-9]{3,24}\.blob\.core\.windows\.net|storage\.googleapis\.com/[a-z0-9][a-z0-9._-]{2,62}|[a-z0-9-]{3,}\.firebaseio\.com|[a-z0-9-]{3,}\.digitaloceanspaces\.com)'
+report: "Storage: {{match}} — test it for anonymous list / read / write."

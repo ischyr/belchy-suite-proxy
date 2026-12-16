@@ -1,0 +1,16 @@
+
+id: server-version
+name: Server software version disclosed
+type: passive
+run_for: host
+severity: info
+confidence: certain
+description: Response headers reveal the server software and its version, which helps an attacker pick known exploits.
+remediation: Hide version numbers in Server / X-Powered-By headers.
+condition: any
+match:
+  - where: response.header.server
+    regex: '([a-z\-]+/\d+[\d.]*)'
+  - where: response.header.x-powered-by
+    regex: '(.*\d.*)'
+report: "Disclosed: {{match}}"

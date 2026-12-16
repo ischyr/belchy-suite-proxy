@@ -1,0 +1,13 @@
+id: db-connection-string
+name: Database connection string with credentials
+type: passive
+severity: high
+confidence: firm
+tags: [secrets, info-disclosure]
+description: The response contains a database or message-broker connection string that includes a user name and password.
+remediation: Remove the connection string from anything sent to clients, rotate the password, and keep credentials in server-side configuration or a secret store.
+match:
+  - where: response.body
+    regex: '((?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|redis|rediss|amqps?|mssql|sqlserver|jdbc:[a-z]+)://[^\s:/"''<>@]{1,64}:[^\s@"''<>/]{3,128}@[^\s"''<>]{3,200}|(?i:Server|Data Source)=[^;"''<>]{1,200};[^"''<>]{0,200}?(?i:Password|Pwd)=[^;"''<>\s]{3,})'
+    case_sensitive: true
+report: "Connection string: {{match}}"

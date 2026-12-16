@@ -1,0 +1,15 @@
+id: dom-xss-source-sink
+name: Possible DOM XSS — URL data written to an HTML sink
+type: passive
+severity: low
+confidence: tentative
+tags: [xss, dom]
+description: Client-side code passes data an attacker controls through the URL (location.hash / search / href, document.URL, document.referrer, window.name) to a sink that parses HTML or runs code (innerHTML, outerHTML, document.write, insertAdjacentHTML, eval, jQuery .html()) in the same statement.
+remediation: Treat URL data as text (textContent, setAttribute on safe attributes), or sanitise it with a vetted library (DOMPurify) before it reaches an HTML sink; add a strict CSP with Trusted Types.
+match:
+  - where: response.header.content-type
+    regex: 'html|javascript'
+  - where: response.body
+    regex: '((?:\.innerHTML|\.outerHTML)\s*\+?=\s*[^;\n]{0,120}?(?:location\.(?:hash|search|href)|document\.(?:URL|documentURI|baseURI|referrer)|window\.name)|(?:document\.write(?:ln)?|\.insertAdjacentHTML|\beval|\$\([^)]{0,60}\)\.(?:html|append|prepend))\s*\([^;\n]{0,120}?(?:location\.(?:hash|search|href)|document\.(?:URL|documentURI|baseURI|referrer)|window\.name))'
+    case_sensitive: true
+report: "Source → sink: {{match}}"

@@ -1,0 +1,84 @@
+[package]
+name = "belchy"
+version = "0.3.0"
+description = "Belchy - a fast intercepting HTTP(S) proxy for web security testing"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+# licence protection: encrypts assets/protected with the unlock key, splits the issuer key
+license-core = { path = "../license-core" }
+base64 = "0.22"
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process"] }
+# TLS: ring backend only (no cmake / NASM needed on Windows)
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+time = "0.3"
+flate2 = "1"
+brotli-decompressor = "4"
+# history body cache: older bodies are compressed to disk instead of kept in RAM
+zstd = { version = "0.13", default-features = false }
+# HTTP/2 between the browser and the proxy (server side; the upstream client is hand-written)
+h2 = "0.4"
+http = "1"
+bytes = "1"
+base64 = "0.22"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+similar = "2"
+parking_lot = "0.12"
+anyhow = "1"
+regex = "1"
+# project storage (official driver; rustls TLS, mongodb+srv DNS support)
+mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+loona-hpack = "0.4"
+serde_yaml = "0.9"
+memchr = "2"
+hmac = "0.12"
+# trusted root CAs for the AI assistant's connection to the provider (the testing client never verifies)
+webpki-roots = "1"
+# PEM parsing for TLS client certificates (mutual TLS)
+pem = "3"
+# test-account vault: QR decoding of 2FA enrolment codes (otpauth://) + image decoding
+rqrr = "0.10"
+# AES-256-GCM + PBKDF2 for the vault (same crate rustls already uses)
+ring = "0.17"
+# Chrome TLS impersonation: post-quantum X25519MLKEM768 key share, brotli for compressed certificates
+ml-kem = { version = "0.2", features = ["deterministic"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+# offline license gate: shared Ed25519 token format (verify only; the app never holds the private key)
+license-core = { path = "../license-core" }
+# client-auth from a PKCS#11 smartcard / USB token (loads the vendor module at runtime)
+cryptoki = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+# vault key protection with the Windows user account (DPAPI); license fingerprint reads the volume serial
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_Security_Authentication_Identity", "Win32_Security_Credentials", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging", "Win32_Networking_WinHttp"] }
+# license machine fingerprint: read HKLM MachineGuid
+winreg = "0.55"
+
+[dev-dependencies]
+# renders QR codes for the vault tests
+qrcode = { version = "0.14", default-features = false }
+
+[features]
+# Always embed the ui/ folder so a plain `cargo run` works without the Tauri CLI.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

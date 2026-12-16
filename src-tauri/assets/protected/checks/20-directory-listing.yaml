@@ -1,0 +1,13 @@
+
+id: directory-listing
+name: Directory listing enabled
+type: passive
+severity: low
+confidence: firm
+tags: [info-disclosure]
+description: The web server returns an automatic directory index, exposing files that were not meant to be linked.
+remediation: Disable automatic directory indexing (e.g. Options -Indexes / autoindex off).
+match:
+  - where: response.body
+    regex: '(?i)(<title>Index of /|Directory listing for /|<h1>\s*Index of /)'
+report: "A directory listing is exposed ({{match}})."

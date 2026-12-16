@@ -1,0 +1,17 @@
+
+id: aspnet-version-headers
+name: ASP.NET version disclosed
+type: passive
+run_for: host
+severity: info
+confidence: certain
+tags: [info-disclosure]
+description: The X-AspNet-Version / X-AspNetMvc-Version headers reveal the framework version.
+remediation: Remove them (httpRuntime enableVersionHeader="false"; MvcHandler.DisableMvcResponseHeader = true).
+condition: any
+match:
+  - where: response.header.x-aspnet-version
+    regex: '(.+)'
+  - where: response.header.x-aspnetmvc-version
+    regex: '(.+)'
+report: "ASP.NET version disclosed: {{match}}"

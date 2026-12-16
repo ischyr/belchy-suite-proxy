@@ -1,0 +1,38 @@
+{
+  "manifest_version": 2,
+  "name": "Belchy Proxy",
+  "version": "1.0.0",
+  "description": "Send Firefox through Belchy (or any HTTP / SOCKS proxy): all traffic, by URL patterns or Belchy's scope, per container, with a request log and one-click CA trust.",
+  "author": "Belchy",
+  "icons": {
+    "48": "icons/belchy.svg",
+    "96": "icons/belchy.svg"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "belchy-proxy@belchy",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["proxy", "storage", "tabs", "privacy", "contextualIdentities", "cookies", "<all_urls>"],
+  "background": {
+    "scripts": ["src/common.js", "src/background.js"]
+  },
+  "browser_action": {
+    "default_icon": "icons/belchy-off.svg",
+    "default_title": "Belchy Proxy",
+    "default_popup": "src/popup.html",
+    "default_area": "navbar"
+  },
+  "options_ui": {
+    "page": "src/options.html",
+    "open_in_tab": true
+  },
+  "commands": {
+    "_execute_browser_action": {
+      "suggested_key": { "default": "Alt+Shift+B" },
+      "description": "Open the Belchy Proxy menu"
+    }
+  }
+}

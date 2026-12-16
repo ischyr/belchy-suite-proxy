@@ -1,0 +1,24 @@
+id: csrf-no-token
+name: Cookie-authenticated form POST without an anti-CSRF token
+type: passive
+severity: medium
+confidence: tentative
+tags: [csrf]
+description: A state-changing request is authenticated only by cookies and carries no anti-CSRF token (in the body or a custom header), and uses a content type a cross-site HTML form can send. If the session cookie is not SameSite=Strict/Lax, another site can make the victim's browser send this request.
+remediation: Require a per-session anti-CSRF token (or a custom header such as X-Requested-With checked server-side) on every state-changing request, and set SameSite=Lax or Strict on session cookies.
+match:
+  - where: request.method
+    regex: '^(POST|PUT|PATCH|DELETE)$'
+  - where: request.header.content-type
+    regex: '(x-www-form-urlencoded|multipart/form-data|text/plain)'
+  - where: request.header.cookie
+    exists: true
+  - where: request.header.authorization
+    exists: false
+  - where: request.body
+    not_regex: '(csrf|xsrf|authenticity_?token|requestverificationtoken|anti_?forgery|_token\b|nonce|__eventvalidation)'
+  - where: request.query
+    not_regex: '(csrf|xsrf|_token\b|nonce)'
+  - where: request.headers
+    not_regex: '(?m)^(x-csrf-?token|x-xsrf-?token|csrf-?token|x-csrftoken|x-requested-with)\s*:'
+report: "A cookie-authenticated form request has no anti-CSRF token — confirm with a cross-site PoC (right-click › Generate CSRF PoC)."

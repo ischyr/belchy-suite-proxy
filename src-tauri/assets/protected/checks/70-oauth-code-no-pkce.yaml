@@ -1,0 +1,18 @@
+id: oauth-code-no-pkce
+name: OAuth code flow without PKCE
+type: passive
+severity: low
+confidence: tentative
+tags: [oauth]
+description: An authorization-code request carries no code_challenge. Without PKCE a stolen or injected authorization code can be redeemed; for public clients (SPAs, mobile apps) this is the main protection of the flow.
+remediation: Send code_challenge (method S256) and the matching code_verifier on the token request, and make the server require PKCE.
+match:
+  - where: request.query
+    regex: '(?:^|&)response_type=(code)(?:&|$)'
+  - where: request.query
+    regex: '(?:^|&)client_id='
+  - where: request.query
+    regex: '(?:^|&)state='
+  - where: request.query
+    not_regex: '(?:^|&)code_challenge='
+report: "response_type=code without code_challenge"

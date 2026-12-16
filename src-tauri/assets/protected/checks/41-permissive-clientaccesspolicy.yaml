@@ -1,0 +1,19 @@
+
+id: permissive-clientaccesspolicy
+name: Permissive clientaccesspolicy.xml
+type: active
+run_for: host
+severity: medium
+confidence: certain
+tags: [cors, silverlight]
+description: clientaccesspolicy.xml allows requests from any domain.
+remediation: Remove the file or restrict it to trusted domains.
+request:
+  method: GET
+  path: /clientaccesspolicy.xml
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    regex: '(<domain\s+uri\s*=\s*"\*")'
+report: "{{host}}/clientaccesspolicy.xml allows any domain"

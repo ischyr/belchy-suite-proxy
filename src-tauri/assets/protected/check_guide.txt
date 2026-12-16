@@ -1,0 +1,74 @@
+BELCHY CHECK FORMAT (YAML, like Burp BChecks)
+
+id: kebab-case, unique, start with "ai-"
+name: short title
+type: passive | active      # passive = inspects every proxied request/response (no requests sent); active = sends payloads during a scan
+run_for: request | parameter | host   # passive: request (default) or host. active: parameter (default: every query/body/cookie/JSON value), request, or host
+severity: info | low | medium | high | critical
+confidence: tentative | firm | certain
+tags: [short, words]
+description: what the issue is and why it matters
+remediation: how to fix it
+payloads: ["..."]           # active parameter checks: values inserted into each parameter
+insert: replace | append | prepend
+headers: [Header-Name]      # active: also inject payloads into these request headers
+request:                    # active host/request checks: send this request instead of mutating the original
+  method: GET
+  path: /.git/HEAD
+  headers: ["Name: value"]
+  body: optional
+match:                      # list of matchers; ALL must hold (add `condition: any` for one-of)
+  - where: <field>
+    <operator>: <value>
+    absent_in_baseline: true   # optional, active: only if the original response did NOT already match
+    case_sensitive: false      # optional
+report: one-line finding text; may use variables
+
+Fields for `where`: response.body, response.headers, response.header.<name>, response.status, response.time (ms), response.length,
+request.method, request.url (scheme+host+path+query), request.path, request.query, request.body, request.headers, request.header.<name>
+Exactly ONE operator per matcher: contains, not_contains, regex, not_regex, equals, not_equals, greater_than, less_than, exists (true|false).
+contains/regex are case-insensitive unless case_sensitive: true. Regex capture group 1 becomes {{match}}. Regex syntax is Rust's (no look-around).
+Variables: {{payload}} {{random}} {{param}} {{original}} {{host}} {{match}}. Quote any string value containing ": " or starting with { [ * & ! % @ `.
+
+Example (passive):
+id: ai-debug-header-disclosure
+name: Debug header discloses internal details
+type: passive
+severity: low
+confidence: firm
+description: The response carries an X-Debug header with internal data.
+remediation: Remove debug headers in production.
+match:
+  - where: response.header.x-debug
+    exists: true
+report: "X-Debug: {{match}}"
+
+Example (active, per parameter):
+id: ai-reflected-markup
+name: Unencoded markup reflection
+type: active
+run_for: parameter
+severity: medium
+payloads: ["belchy{{random}}<i>x</i>"]
+insert: replace
+match:
+  - where: response.body
+    contains: "{{payload}}"
+    absent_in_baseline: true
+report: "{{param}} reflects markup unencoded"
+
+Example (active, per host):
+id: ai-exposed-env
+name: Exposed .env file
+type: active
+run_for: host
+severity: high
+request:
+  method: GET
+  path: /.env
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    regex: '(?m)^[A-Z_]+=.+'
+report: "{{host}}/.env is readable"

@@ -1,0 +1,23 @@
+
+id: xpath-injection
+name: XPath / XQuery injection
+type: active
+run_for: parameter
+severity: high
+confidence: firm
+tags: [xpath, injection]
+description: A quote or bracket in the parameter reached an XPath/XQuery expression and broke it, producing a parser error. XPath injection can bypass authentication or read the whole XML document.
+remediation: Use parameterised XPath (variable binding) instead of string concatenation, and validate input.
+payloads:
+  - "'"
+  - "']"
+  - "' or '1'='1"
+  - "\"]"
+  - "count(//*)"
+  - "*/*"
+insert: replace
+match:
+  - where: response.body
+    regex: '(?i)(XPathException|MS\.Internal\.Xml|org\.apache\.xpath|xmlXPathEval|System\.Xml\.XPath|Expression must evaluate to a node-set|error in XPath|XPATH syntax error|SimpleXPathEngine|unterminated string literal|xpath_eval|supplied argument is not a valid XPath)'
+    absent_in_baseline: true
+report: "{{param}} broke an XPath expression: {{match}}"

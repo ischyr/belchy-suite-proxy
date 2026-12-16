@@ -1,0 +1,18 @@
+
+id: cors-origin-reflection
+name: "CORS: arbitrary origin reflected"
+type: active
+run_for: parameter
+severity: medium
+confidence: firm
+tags: [cors]
+description: The server copies whatever Origin it is sent into Access-Control-Allow-Origin, so any website can read this response's data on behalf of a logged-in user (especially if credentials are allowed).
+remediation: Reflect only an allow-list of trusted origins, and never combine a reflected origin with Access-Control-Allow-Credentials true.
+headers: [Origin]
+payloads:
+  - "https://blchy{{random}}.evil.example"
+insert: replace
+match:
+  - where: response.header.access-control-allow-origin
+    contains: "blchy{{random}}.evil.example"
+report: "The server reflects an arbitrary Origin into Access-Control-Allow-Origin ({{match}})."

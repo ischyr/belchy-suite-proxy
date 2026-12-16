@@ -1,0 +1,13 @@
+
+id: session-id-in-url
+name: Session identifier in the URL
+type: passive
+severity: medium
+confidence: firm
+tags: [session]
+description: A session identifier travels in the URL, so it ends up in browser history, proxy and server logs, and Referer headers sent to other sites.
+remediation: Keep session identifiers in cookies only (HttpOnly, Secure) and turn off URL rewriting of sessions.
+match:
+  - where: request.url
+    regex: '[?&;]((?:jsessionid|phpsessid|aspsessionid[a-z]*|sessionid|session_id|sid)=[^&;#]{8,})'
+report: "Session id in the URL: {{match}}"

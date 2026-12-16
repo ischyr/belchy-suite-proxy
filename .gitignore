@@ -1,0 +1,23 @@
+/src-tauri/target/
+/src-tauri/gen/
+/dist/
+*.pdb
+/installer/target/
+/installer/gen/
+
+# Licensing: the owner's Ed25519 private key must NEVER be committed.
+issuer.key
+*.issuer.key
+/licensing/target/
+/licensing/gui/target/
+/licensing/gui/gen/
+/licensing/gui/ui/vendor/
+/license-core/target/
+
+# local test builds and test browser data
+/target-test/
+/wv2-test-profile/
+# activation requests / logs from manual licensing runs (contain licence keys and machine fingerprints)
+/licensing/req.txt
+/licensing/gui/build.log
+*.lic

@@ -1,0 +1,18 @@
+
+id: exposed-git
+name: Exposed .git directory
+type: active
+run_for: host
+severity: high
+confidence: certain
+description: The site serves its .git folder. The source code and its history can usually be rebuilt from it.
+remediation: Block access to /.git/ on the web server, or deploy without the repository folder.
+request:
+  method: GET
+  path: /.git/config
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    contains: "[core]"
+report: "{{host}}/.git/config is readable."

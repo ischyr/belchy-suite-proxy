@@ -1,0 +1,20 @@
+
+id: graphql-introspection
+name: GraphQL introspection enabled
+type: active
+run_for: host
+severity: low
+confidence: firm
+tags: [graphql, api]
+description: The /graphql endpoint answers an introspection query, exposing the full schema (types, queries, mutations) that an attacker can use to map the API.
+remediation: Disable introspection in production, or restrict it to authenticated internal users.
+request:
+  method: POST
+  path: /graphql
+  headers:
+    - "Content-Type: application/json"
+  body: '{"query":"{__schema{queryType{name}}}"}'
+match:
+  - where: response.body
+    regex: '"__schema"|"queryType"|"__type"'
+report: "GraphQL introspection is enabled at {{host}}/graphql."

@@ -1,0 +1,26 @@
+
+id: host-header-injection
+name: Host header injection
+type: active
+run_for: parameter
+severity: medium
+confidence: tentative
+tags: [host-header]
+description: An attacker-controlled host, sent in a forwarding header, was reflected into the response — an absolute URL, a redirect Location, or a link. This enables password-reset poisoning, cache poisoning and routing-based SSRF.
+remediation: Build absolute URLs from a fixed, configured host — never from the Host or X-Forwarded-* headers. Validate the Host against an allow-list.
+headers:
+  - "X-Forwarded-Host"
+  - "X-Forwarded-Server"
+  - "X-Host"
+  - "X-Original-Host"
+payloads:
+  - "belchy{{random}}.oob.invalid"
+insert: replace
+match:
+  - where: response.header.location
+    contains: "belchy{{random}}.oob.invalid"
+  - where: response.body
+    contains: "belchy{{random}}.oob.invalid"
+    absent_in_baseline: true
+condition: any
+report: "A forwarding host header was reflected by the server ({{match}}) — host header injection."

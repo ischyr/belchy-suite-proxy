@@ -1,0 +1,13 @@
+id: viewstate-unencrypted
+name: ASP.NET ViewState not encrypted
+type: passive
+severity: low
+confidence: tentative
+tags: [deserialization, aspnet]
+description: The page's __VIEWSTATE is plain base64 (it starts with /wE), not encrypted. Its contents can be decoded and may disclose data; if MAC validation is also off, or the machine key is known, a forged ViewState leads to remote code execution through deserialization.
+remediation: Keep ViewState MAC validation on (the default), set viewStateEncryptionMode="Always", use a unique, secret machine key, and keep sensitive data out of ViewState.
+match:
+  - where: response.body
+    regex: '<input[^>]*name="__VIEWSTATE"[^>]*value="(/wE[A-Za-z0-9+/=]{4,40})'
+    case_sensitive: true
+report: "ViewState starts {{match}}… — decode it in the Decoder and test MAC validation."

@@ -1,0 +1,14 @@
+id: websocket-plaintext
+name: Unencrypted ws:// WebSocket from an HTTPS application
+type: passive
+severity: low
+confidence: firm
+tags: [transport, websocket]
+description: Code served over HTTPS opens a WebSocket over plain ws://, so the messages (and any session token in them) can be read and changed on the network.
+remediation: Use wss:// for every WebSocket.
+match:
+  - where: request.url
+    regex: '^https://'
+  - where: response.body
+    regex: '\bnew\s+WebSocket\s*\(\s*["''`](ws://[^"''`\s]+)'
+report: "Plain WebSocket: {{match}}"

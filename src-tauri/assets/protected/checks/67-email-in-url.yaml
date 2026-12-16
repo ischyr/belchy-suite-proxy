@@ -1,0 +1,12 @@
+id: email-in-url
+name: E-mail address in the URL
+type: passive
+severity: low
+confidence: firm
+tags: [info-disclosure, privacy]
+description: A request carries an e-mail address in its query string. URLs are stored in browser history, server and proxy logs and analytics, and leak to other sites in the Referer header.
+remediation: Send personal data in the request body (POST) or use an opaque identifier instead.
+match:
+  - where: request.query
+    regex: '([A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24})'
+report: "{{match}} is sent in the URL"

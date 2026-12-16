@@ -1,0 +1,14 @@
+
+id: jwt-in-url
+name: JSON Web Token in the URL
+type: passive
+severity: low
+confidence: firm
+tags: [jwt, session]
+description: A JWT is passed in the URL, so the bearer token leaks into logs, history and Referer headers.
+remediation: Send tokens in an Authorization header or a secure cookie.
+match:
+  - where: request.url
+    regex: '(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)'
+    case_sensitive: true
+report: "JWT in the URL: {{match}}"

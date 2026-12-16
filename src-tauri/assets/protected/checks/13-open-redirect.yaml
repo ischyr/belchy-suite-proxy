@@ -1,0 +1,20 @@
+
+id: open-redirect
+name: Open redirect
+type: active
+run_for: parameter
+severity: medium
+confidence: firm
+tags: [redirect]
+description: The parameter controls the target of an HTTP redirect, so an attacker can send victims to an external site (phishing, OAuth token theft).
+remediation: Redirect only to an allow-list of paths or hosts; never redirect to a raw user-supplied URL.
+payloads:
+  - "https://blchy{{random}}.example"
+  - "//blchy{{random}}.example"
+  - "https:/blchy{{random}}.example"
+  - "https://blchy{{random}}.example/%2e%2e"
+insert: replace
+match:
+  - where: response.header.location
+    contains: "blchy{{random}}.example"
+report: "{{param}} redirects to an attacker-controlled host (Location: {{match}})."

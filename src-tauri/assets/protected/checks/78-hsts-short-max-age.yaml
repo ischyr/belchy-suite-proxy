@@ -1,0 +1,13 @@
+id: hsts-short-max-age
+name: HSTS max-age is too short
+type: passive
+run_for: host
+severity: low
+confidence: firm
+tags: [transport, headers]
+description: Strict-Transport-Security is sent with a max-age under about four months (or 0, which turns HSTS off). Browsers forget the HTTPS-only rule quickly, re-opening SSL-stripping attacks on the first plain-HTTP visit after it expires.
+remediation: Use max-age of at least 15768000 (six months) — 31536000 (one year) is the norm — with includeSubDomains, and consider HSTS preload.
+match:
+  - where: response.header.strict-transport-security
+    regex: 'max-age\s*=\s*"?([0-9]{1,7})"?\s*(?:;|$)'
+report: "HSTS max-age={{match}} seconds"

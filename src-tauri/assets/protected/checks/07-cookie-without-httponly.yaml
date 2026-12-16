@@ -1,0 +1,14 @@
+
+id: cookie-without-httponly
+name: Cookie without the HttpOnly flag
+type: passive
+severity: low
+confidence: firm
+description: A cookie is set without HttpOnly, so JavaScript on the page (including injected script) can read it.
+remediation: Add HttpOnly to session and authentication cookies.
+match:
+  - where: response.header.set-cookie
+    exists: true
+  - where: response.header.set-cookie
+    not_regex: 'httponly'
+report: "Set-Cookie without HttpOnly."

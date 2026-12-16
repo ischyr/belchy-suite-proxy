@@ -1,0 +1,19 @@
+
+id: permissive-crossdomain
+name: Permissive crossdomain.xml
+type: active
+run_for: host
+severity: medium
+confidence: certain
+tags: [cors, flash]
+description: crossdomain.xml allows any domain, so Flash / Silverlight-era clients from any site can read responses with the user's cookies.
+remediation: Remove crossdomain.xml, or restrict allow-access-from to trusted domains.
+request:
+  method: GET
+  path: /crossdomain.xml
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    regex: '(<allow-access-from[^>]+domain\s*=\s*"\*")'
+report: "{{host}}/crossdomain.xml: {{match}}"

@@ -1,0 +1,18 @@
+id: postmessage-no-origin
+name: postMessage listener without an origin check
+type: passive
+severity: low
+confidence: tentative
+tags: [dom, postmessage]
+description: The code listens for window messages but never reads event.origin, so any site that can frame or open this page can send it messages. If the handler feeds message data into the DOM, navigation or storage this becomes XSS or data theft.
+remediation: In every message handler, compare event.origin against an exact allow-list before using event.data, and treat the data as untrusted.
+match:
+  - where: response.header.content-type
+    regex: 'html|javascript'
+  - where: response.body
+    regex: '(addEventListener\s*\(\s*["'']message["'']|\bonmessage\s*=\s*function)'
+    case_sensitive: true
+  - where: response.body
+    not_regex: '\.origin\b'
+    case_sensitive: true
+report: "Message listener ({{match}}) with no origin check in this file"

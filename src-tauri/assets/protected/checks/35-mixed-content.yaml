@@ -1,0 +1,17 @@
+
+id: mixed-content
+name: Scripts or stylesheets loaded over HTTP on an HTTPS page
+type: passive
+severity: low
+confidence: firm
+tags: [transport]
+description: An HTTPS page loads scripts or stylesheets over plain HTTP; a network attacker can replace them and take over the page.
+remediation: Load every sub-resource over HTTPS (and add upgrade-insecure-requests to the CSP).
+match:
+  - where: request.url
+    regex: '^https://'
+  - where: response.header.content-type
+    contains: "text/html"
+  - where: response.body
+    regex: '<(?:script|link)[^>]+(?:src|href)\s*=\s*["'']?(http://[^"''\s>]+)'
+report: "Insecure sub-resource: {{match}}"

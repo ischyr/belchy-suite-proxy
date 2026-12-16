@@ -1,0 +1,19 @@
+
+id: spring-actuator-env
+name: Spring Boot actuator /env exposed
+type: active
+run_for: host
+severity: high
+confidence: certain
+tags: [misconfiguration, spring]
+description: The actuator env endpoint exposes configuration properties and environment variables, often including credentials.
+remediation: Do not expose actuator endpoints publicly; restrict them with management.endpoints.web.exposure and authentication.
+request:
+  method: GET
+  path: /actuator/env
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    contains: "propertySources"
+report: "{{host}}/actuator/env is readable"

@@ -1,0 +1,13 @@
+id: default-server-page
+name: Default web server page
+type: passive
+run_for: host
+severity: info
+confidence: certain
+tags: [misconfiguration]
+description: The host answers with the web server's default welcome page. It shows the server is deployed with default settings and is often a forgotten or unmanaged host.
+remediation: Remove the default page and virtual host, and serve nothing (or a 404) for unknown hosts.
+match:
+  - where: response.body
+    regex: '(Apache2 (?:Ubuntu|Debian) Default Page|Welcome to nginx!|<title>IIS Windows Server</title>|Test Page for the (?:Apache|Nginx) HTTP Server|Welcome to CentOS|<h1>It works!</h1>|Welcome to Microsoft Internet Information Services|Apache Tomcat/\d[\d.]* - Error report|<title>Apache Tomcat/\d)'
+report: "{{host}}: {{match}}"

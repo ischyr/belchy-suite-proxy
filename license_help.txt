@@ -1,0 +1,232 @@
+BELCHY LICENSING — OWNER CHEAT SHEET
+====================================
+
+All commands are PowerShell, run from the repo root (the folder that contains this file)
+unless a "cd" says otherwise. The owner tool is the "licensing" crate (belchy-licensegen).
+
+
+WHERE THINGS LIVE
+-----------------
+  Private key (SECRET)   C:\Users\<you>\.belchy\issuer.key
+                         Signs every licence and activation. Back it up somewhere safe.
+                         Never commit it, never send it. Lose it = you can't issue licences
+                         until you rotate the key (section 5) and rebuild.
+  Public key (in code)   license-core\src\lib.rs  ->  pub const ISSUER_PUBLIC_KEY
+                         Built into BOTH the app and the owner tool. The app only accepts
+                         licences signed by the matching private key; the tool refuses to sign
+                         with any other key.
+  Licence on a machine   %APPDATA%\com.belchy.proxy\license.lic   (Linux: ~/.local/share/com.belchy.proxy/)
+                         Delete it to see the activation window again on that machine.
+
+
+0) THE LICENSING WINDOW (click instead of typing commands)
+----------------------------------------------------------
+  Build it once (about 3 minutes the first time):
+  cd licensing\gui
+  cargo build --release
+  -> licensing\gui\target\release\belchy-licensing.exe   (pin it to the taskbar / make a shortcut)
+
+  Same keys and same signing code as the CLI below. It uses ~/.belchy/issuer.key and refuses to
+  sign if that isn't the key Belchy trusts (top right shows "trusted by Belchy").
+    1  Issue a licence key   name -> Trial / Pro / Team -> 5 days ... 1 year or a date -> Issue
+                             Copy key, or "Copy as message" (key + instructions for the user)
+    2  Activate a machine    paste the request the user sent -> check who / edition / machine
+                             -> optionally shorten it -> Sign activation -> Copy response
+    Issued                   everything issued from the window or the CLI
+                             (~/.belchy/issued.jsonl), with Copy to send a key or response again
+    Signing key...           generate a NEW signing key (type NEW KEY to confirm). It saves the
+                             old key (issuer-<date>.key next to it), writes the new public key into
+                             license-core\src\lib.rs, and shows the rebuild commands with a Copy
+                             button: installer (scripts\build-installer.ps1), the CLI, and the
+                             window itself (close it first). "Undo" goes back to the previous key
+                             until you rebuild; "Use this key" switches to any saved key.
+  NEVER give this exe to anyone: it signs licences.
+
+
+1) RUN THE OWNER TOOL
+---------------------
+  cd licensing
+  cargo run -- --help                     # list all commands
+  cargo run -- issue --help               # options of one command
+
+  (Optional) build it once and call the .exe directly:
+  cargo build --release
+  .\target\release\belchy-licensegen.exe --help
+
+  --key defaults to C:\Users\<you>\.belchy\issuer.key from ANY folder, so you normally never
+  pass it. Every command prints the key it signs with — the public key must start with the
+  same characters as ISSUER_PUBLIC_KEY's base64 (today: 6gnFzGsB...).
+
+
+2) ISSUE A LICENCE KEY (give it to the user)
+--------------------------------------------
+  cd licensing
+  cargo run -- issue --name "Jane Doe" --days 30            # 30 days from now
+  cargo run -- issue --name "Jane Doe" --days 7             # one week
+  cargo run -- issue --name "Jane Doe" --days 5             # five days
+  cargo run -- issue --name "Acme Corp" --until 2027-12-31  # until a date (end of day, UTC)
+  cargo run -- issue --name "Jane Doe" --days 365 --edition pro
+
+  Send the user everything between the "-----" lines.
+
+  EDITIONS (--edition, default pro). The edition is signed into the key and the activation, so
+  the user can't change it. Same binary for every tier:
+    trial   core tools only (proxy, History, Repeater, Intruder, Fuzzer, Access Control, ...);
+            temporary projects only
+    pro     + Nuclei, AI Assistant, Auth matrix, saved projects on a MongoDB on the same machine
+    team    + projects on a shared MongoDB server on another machine (team work)
+  cargo run -- issue --name "Eval user" --days 14 --edition trial
+  cargo run -- issue --name "Acme Corp" --until 2027-12-31 --edition team
+
+  Upgrade / renewal: issue a new key with the new edition. The user opens
+  Settings > License > "Enter a new licence key..." (or the lock page of a locked tool), and
+  activates it as usual; no reinstall. Their current licence stays active until then.
+  What each tier includes is set in src-tauri/src/license.rs (Feature::min_edition).
+
+  Check a key before sending it (save it to key.txt):
+  cargo run -- inspect --file key.txt --pubkey 6gnFzGsB3ucxNb12o2IYqbiP50SPfm6DWmzv5t95BvU=
+    -> "Kind: license key (signature OK)"
+
+
+3) ACTIVATE A USER'S MACHINE (manual activation)
+------------------------------------------------
+  The user installs Belchy, pastes the licence key, clicks Continue, then "Copy request"
+  and sends you the activation request. Save it to req.txt, then:
+
+  cd licensing
+  cargo run -- activate --request-file req.txt
+  cargo run -- activate --request-file req.txt --days 14            # optional: shorter than the licence
+  cargo run -- activate --request-file req.txt --until 2027-06-30   # optional: cap at a date
+
+  Send back everything between the "-----" lines; the user pastes it and clicks Activate.
+  The activation only works on that machine and never outlasts the licence.
+
+  Shortcut for yourself (signer reads the request from the clipboard and puts the response back):
+  powershell -ExecutionPolicy Bypass -File $HOME\.belchy\sign-activation.ps1
+
+
+4) GENERATE A KEY (first time only)
+-----------------------------------
+  cd licensing
+  cargo run -- keygen
+    -> writes C:\Users\<you>\.belchy\issuer.key (refuses to overwrite an existing key)
+    -> prints a line "pub const ISSUER_PUBLIC_KEY: [u8; 32] = [ ... ];"
+  Then do steps 5.3 - 5.6 below (paste the line, rebuild).
+
+
+5) CHANGE (ROTATE) THE KEY
+--------------------------
+  Do this only if the private key leaked or was lost. Every existing licence and activation
+  stops working: users get the activation window again and need a new licence key.
+
+  Easiest: Belchy Licensing window > "Signing key..." > type NEW KEY > Generate new key, then
+  run the commands it shows (section 0). The manual steps below do the same by hand.
+
+  5.1  Back up the current key:
+       Copy-Item $HOME\.belchy\issuer.key $HOME\.belchy\issuer-old.key
+
+  5.2  Generate the new key next to it:
+       cd licensing
+       cargo run -- keygen --out $HOME\.belchy\issuer-new.key
+       -> copy the printed "pub const ISSUER_PUBLIC_KEY: [u8; 32] = [ ... ];" line
+
+  5.3  Put the new PUBLIC key into the code — replace the whole ISSUER_PUBLIC_KEY constant in
+       license-core\src\lib.rs with the printed line.
+
+  5.4  Make the new key the default one:
+       Move-Item -Force $HOME\.belchy\issuer-new.key $HOME\.belchy\issuer.key
+
+  5.5  Check the tool accepts it (cargo rebuilds the tool with the new constant):
+       cd licensing
+       cargo run -- issue --name "rotation test" --days 1
+       -> must print "Signing with ...issuer.key (public key <new key>...)" and no error
+
+  5.6  Rebuild Belchy with the new key (section 6) and send users the new installer and new
+       licence keys.
+
+
+6) BUILD BELCHY WITH THE (NEW) KEY
+----------------------------------
+  The public key is compiled in, so after changing license-core\src\lib.rs rebuild everything
+  you ship:
+
+  Run it locally (debug):
+       cd src-tauri
+       cargo run
+
+  Windows release exe only:
+       cd src-tauri
+       cargo build --release
+       -> src-tauri\target\release\belchy.exe
+
+  Windows installer (protected release exe, sealed, packed — see section 7):
+       powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+       -> dist\Belchy-Setup-<version>.exe
+       (add -SkipApp to reuse the last release build of belchy.exe)
+
+  Linux binary to ship (Docker image belchy-kali-build; protected + sealed):
+       powershell -ExecutionPolicy Bypass -File scripts\build-linux.ps1
+       -> dist\belchy-linux-x86_64
+  Linux for yourself (on Kali / Debian / Ubuntu, in a copy of this repo; UNPROTECTED build):
+       ./scripts/install-kali.sh             # deps + release build + install to ~/.local/bin/belchy
+
+  Verify the build trusts the key: install/run it on a machine without license.lic, paste a
+  licence key issued in step 2 — "Continue" must accept it.
+
+
+7) PROTECTION (ANTI-TAMPER) — what the release scripts do
+---------------------------------------------------------
+  Release builds from the two scripts are protected; `cargo run` / `cargo build` stay
+  unprotected for development (add -Unprotected to a script to test without protection).
+
+  Two secret files — keep both, back both up:
+    C:\Users\<you>\.belchy\issuer.key   signs licences, activations and the binary seal
+    C:\Users\<you>\.belchy\unlock.key   encrypts Belchy's built-in data (default checks, scan
+                                       wordlists, starter wordlists, the Assistant's check
+                                       guide). Created once (first activation / the scripts).
+                                       Every activation carries it for that one machine, so a
+                                       patched Belchy without a real activation can't read the
+                                       data. Losing it = every user re-activates after your next
+                                       build. The build scripts mount ONLY this file into Docker.
+
+  Check a build before sending it:
+       cd licensing
+       cargo run --release -- verify-seal --exe ..\src-tauri\target\release\belchy.exe
+       cargo run --release -- verify-seal --exe ..\dist\belchy-linux-x86_64
+  Seal by hand (the scripts already do it):   cargo run --release -- seal --exe <file>
+
+  What a protected build does:
+    - re-hashes its own code and checks your signature at startup and at random times later;
+      a modified exe locks the licensed tools and, a little later, asks to reinstall
+    - looks for a debugger (release builds) and re-verifies the licence file at random times
+    - keeps licence strings encrypted and the issuer public key split in two shares
+  Existing users: activations signed before this version carry no unlock key, so the first
+  start of a protected build asks for a ONE-TIME re-activation. Their stored key is reused —
+  they send the request, you sign it in Belchy Licensing, they paste the response.
+  Sign with the CLI / window built from this repo version or later (older tools don't add the
+  unlock key to activations).
+
+
+8) TROUBLESHOOTING
+------------------
+  "signature does not match — this key was not issued by Belchy"
+      The licence was signed with a different private key than the one built into that
+      Belchy. Re-issue with the default key (C:\Users\<you>\.belchy\issuer.key). The tool now
+      refuses mismatched keys; if you rotated on purpose, the user needs the new installer.
+
+  "this activation was issued for a different machine"
+      The response was signed for another machine's request. Ask the user for a fresh
+      request from THIS machine and sign that.
+
+  "this activation does not match the request shown above"
+      The user generated a new request after you signed the old one (each request has a
+      one-time nonce). Sign the latest request.
+
+  Licence expired
+      Belchy keeps working for 3 days after expiry (grace period, red banner), then shows
+      the activation window. Issue a new licence key; the user activates again.
+
+  See the activation window again on your own machine
+      Remove-Item $env:APPDATA\com.belchy.proxy\license.lic
+      (to restore your owner licence afterwards, re-activate or use
+       powershell -ExecutionPolicy Bypass -File $HOME\.belchy\restore-owner.ps1)

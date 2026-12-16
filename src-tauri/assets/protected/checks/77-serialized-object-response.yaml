@@ -1,0 +1,17 @@
+id: serialized-object-response
+name: Serialized object sent to the client
+type: passive
+severity: low
+confidence: tentative
+tags: [deserialization]
+condition: any
+description: The server sends a Java or PHP serialized object to the client (in the body or a cookie). Whatever the client sends back is likely deserialized by the server — a classic remote-code-execution entry point.
+remediation: Exchange plain data formats (JSON) instead of native serialized objects; if unavoidable, sign them and verify before deserializing, and restrict the classes that may be deserialized.
+match:
+  - where: response.header.set-cookie
+    regex: '=((?:rO0AB|aced0005)[0-9A-Za-z+/]{6}|O%3A\d+%3A%22[A-Za-z_]|O:\d+:"[A-Za-z_][A-Za-z0-9_\\]*":\d+:\{)'
+    case_sensitive: true
+  - where: response.body
+    regex: '(rO0AB[0-9A-Za-z+/]{12}|O:\d+:"[A-Za-z_][A-Za-z0-9_\\]*":\d+:\{s:\d+:")'
+    case_sensitive: true
+report: "Serialized data: {{match}}"

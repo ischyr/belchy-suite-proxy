@@ -1,0 +1,16 @@
+
+id: missing-hsts
+name: Strict-Transport-Security header missing
+type: passive
+run_for: host
+severity: low
+confidence: firm
+tags: [headers, transport]
+description: This HTTPS site does not send Strict-Transport-Security, so a man-in-the-middle can strip TLS on the first or a later request.
+remediation: Send Strict-Transport-Security with a long max-age (and includeSubDomains) on every HTTPS response.
+match:
+  - where: request.url
+    contains: "https://"
+  - where: response.header.strict-transport-security
+    exists: false
+report: "HTTPS responses from {{host}} have no Strict-Transport-Security header."

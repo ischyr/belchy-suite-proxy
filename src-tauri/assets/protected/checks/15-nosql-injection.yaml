@@ -1,0 +1,22 @@
+
+id: nosql-injection
+name: NoSQL injection (error-based)
+type: active
+run_for: parameter
+severity: high
+confidence: firm
+tags: [injection, nosql]
+description: Breaking the query syntax makes the application return a NoSQL/document-store error, which usually means the input reaches the query unescaped.
+remediation: Use the driver's typed query API and reject objects/operators in values that should be strings.
+payloads:
+  - "'\"\\"
+  - "[$ne]"
+  - '{"$gt":""}'
+  - '{"$where":"1"}'
+  - "';return true;var x='"
+insert: append
+match:
+  - where: response.body
+    regex: '(?i)(MongoError|MongoServerError|MongoDB|CastError|BSONError|E11000|Unexpected token.{0,20}in JSON|SyntaxError: Unexpected|failed to parse|unknown operator)'
+    absent_in_baseline: true
+report: "{{payload}} in {{param}} triggered a NoSQL/document-store error ({{match}})."

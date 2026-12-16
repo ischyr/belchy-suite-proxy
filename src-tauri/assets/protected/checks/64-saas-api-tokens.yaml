@@ -1,0 +1,13 @@
+id: saas-api-tokens
+name: Cloud / SaaS API token in a response
+type: passive
+severity: high
+confidence: firm
+tags: [secrets, info-disclosure]
+description: The response contains a live-format token for a cloud or SaaS service (GitLab, Slack/Discord webhooks, Twilio, SendGrid, Mailgun, npm, Shopify, Anthropic, OpenAI, Azure Storage, Square, Braintree, Telegram, DigitalOcean, Hugging Face, GitHub fine-grained, Stripe restricted, Google service account). Anyone who sees the response can use it.
+remediation: Revoke and rotate the token, remove it from client-side code and responses, and call the service from the server instead.
+match:
+  - where: response.body
+    regex: '(glpat-[0-9A-Za-z_\-]{20,}|https://hooks\.slack\.com/services/T[0-9A-Z]+/B[0-9A-Z]+/[0-9A-Za-z]{20,}|https://discord(?:app)?\.com/api/webhooks/\d{15,}/[\w-]{40,}|\bSK[0-9a-f]{32}\b|SG\.[0-9A-Za-z_\-]{22}\.[0-9A-Za-z_\-]{43}|\bkey-[0-9a-z]{32}\b|\bnpm_[0-9A-Za-z]{36}\b|\bshp(?:at|ss|ca|pa)_[0-9a-fA-F]{32}\b|sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_\-]{80,}|sk-(?:proj-)?[A-Za-z0-9_\-]{20,}T3BlbkFJ[A-Za-z0-9_\-]{20,}|AccountKey=[A-Za-z0-9+/]{86}==|\bsq0(?:atp|csp)-[0-9A-Za-z_\-]{22,43}\b|access_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32}|\b\d{8,10}:AA[0-9A-Za-z_\-]{33}\b|\bdop_v1_[a-f0-9]{64}\b|\bhf_[A-Za-z0-9]{34}\b|github_pat_[0-9A-Za-z_]{82}|\bgh[ousr]_[0-9A-Za-z]{36}\b|\brk_live_[0-9a-zA-Z]{24,}|"private_key_id"\s*:\s*"[a-f0-9]{40}")'
+    case_sensitive: true
+report: "Token: {{match}}"

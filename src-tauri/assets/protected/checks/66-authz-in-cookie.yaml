@@ -1,0 +1,12 @@
+id: authz-in-cookie
+name: Role or privilege stored in a client-side cookie
+type: passive
+severity: medium
+confidence: tentative
+tags: [cookies, access-control]
+description: The application sets a cookie whose name says it holds an authorization decision (admin flag, role, privilege level). If the server trusts it without a signature, a user can raise their own privileges by editing the cookie.
+remediation: Keep roles and privileges server-side, tied to the session; if a client-side value is unavoidable, sign it and verify the signature on every request.
+match:
+  - where: response.header.set-cookie
+    regex: '(?im)^\s*((?:is_?admin|admin|role|roles|user_?role|access_?level|privilege|privileges|permissions?|user_?type|account_?type|is_?staff|is_?superuser|usergroup|user_?group)=[^;\s]{1,60})'
+report: "Cookie {{match}} — try changing it (e.g. to admin / true / 1) in Repeater."

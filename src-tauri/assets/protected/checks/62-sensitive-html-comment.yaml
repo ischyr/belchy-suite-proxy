@@ -1,0 +1,14 @@
+id: sensitive-html-comment
+name: Sensitive developer comment in HTML
+type: passive
+severity: info
+confidence: tentative
+tags: [info-disclosure]
+description: An HTML comment sent to every visitor mentions credentials, keys, test accounts or unfinished security work.
+remediation: Strip comments from production HTML (minify templates) and never keep credentials or notes about security work in markup.
+match:
+  - where: response.header.content-type
+    contains: "html"
+  - where: response.body
+    regex: '(?is)<!--((?:[^-]|-[^-]){0,240}?(?:\bpassw(?:or)?d\b|\bpwd\s*[:=]|\bapi[ _-]?key\b|\bsecret\b|\bcredentials?\b|\bprivate key\b|\btest (?:user|account|login)\b|\bhard-?coded\b|\bTODO\b[^-]{0,60}?\b(?:auth|security|remove|password|admin)|\bFIXME\b)(?:[^-]|-[^-]){0,240}?)-->'
+report: "Comment: {{match}}"

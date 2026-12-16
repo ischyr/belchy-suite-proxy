@@ -1,0 +1,17 @@
+
+id: ssti-arithmetic
+name: Server-side template injection
+type: active
+run_for: parameter
+severity: high
+confidence: firm
+tags: [ssti]
+description: The parameter is evaluated by a template engine (1337*1337 was calculated on the server). This usually leads to remote code execution.
+remediation: Never render user input as a template; pass it to the template as data.
+payloads: ["{{1337*1337}}", "${1337*1337}", "<%= 1337*1337 %>", "#{1337*1337}", "*{1337*1337}"]
+insert: replace
+match:
+  - where: response.body
+    contains: "1787569"
+    absent_in_baseline: true
+report: "{{param}} evaluated {{payload}}."

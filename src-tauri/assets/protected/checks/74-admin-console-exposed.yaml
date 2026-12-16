@@ -1,0 +1,14 @@
+id: admin-console-exposed
+name: Administration / operations console reachable
+type: passive
+severity: low
+confidence: firm
+tags: [misconfiguration, discovery]
+description: The response is the login or home page of an administration or operations tool (database admin, CI server, dashboards, message broker, container or secret manager). These consoles are high-value targets for default credentials and known vulnerabilities and rarely need to be reachable from where you are testing.
+remediation: Restrict the console to an administrative network or VPN, require strong authentication (SSO/MFA), and keep it patched.
+match:
+  - where: response.header.content-type
+    contains: "html"
+  - where: response.body
+    regex: '(?i)<title>\s*([^<]{0,40}(?:phpMyAdmin|Adminer|Jenkins|Kibana|Grafana|Portainer|RabbitMQ Management|Tomcat Web Application Manager|/manager/html|JBoss Management|WebLogic Server Administration Console|Solr Admin|pgAdmin|Webmin|cPanel|Plesk|Traefik|Prometheus Time Series|Jupyter (?:Notebook|Server|Lab)|Airflow|Argo CD|SonarQube|Keycloak Administration|MinIO Console|Consul by HashiCorp|Vault|Kubernetes Dashboard|Spring Boot Admin|Hangfire Dashboard|Sidekiq|Flower)[^<]{0,40})</title>'
+report: "Console: {{match}}"

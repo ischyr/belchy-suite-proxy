@@ -1,0 +1,14 @@
+
+id: cors-acao-null
+name: CORS Access-Control-Allow-Origin set to null
+type: passive
+run_for: host
+severity: medium
+confidence: firm
+tags: [cors]
+description: Access-Control-Allow-Origin is "null", which any sandboxed iframe or data/file document can supply — effectively allowing those contexts to read the response.
+remediation: Never return the literal origin "null"; reflect only an explicit allow-list of trusted origins.
+match:
+  - where: response.header.access-control-allow-origin
+    equals: "null"
+report: "{{host}} returns Access-Control-Allow-Origin: null."

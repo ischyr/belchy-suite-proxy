@@ -1,0 +1,21 @@
+
+id: sql-time-based
+name: SQL injection (time-based)
+type: active
+run_for: parameter
+severity: high
+confidence: tentative
+tags: [sqli]
+description: A sleep instruction added to the parameter delayed the response by about five seconds.
+remediation: Use parameterised queries (prepared statements).
+payloads:
+  - "' AND SLEEP(5)-- -"
+  - "'||pg_sleep(5)--"
+  - "'; WAITFOR DELAY '0:0:5'--"
+  - " AND SLEEP(5)"
+insert: append
+match:
+  - where: response.time
+    greater_than: 4500
+    absent_in_baseline: true
+report: "{{payload}} in {{param}} delayed the response to {{match}} ms."

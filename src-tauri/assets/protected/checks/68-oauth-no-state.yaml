@@ -1,0 +1,16 @@
+id: oauth-no-state
+name: OAuth authorization request without state or PKCE
+type: passive
+severity: medium
+confidence: tentative
+tags: [oauth, csrf]
+description: An OAuth / OpenID Connect authorization request has neither a state parameter nor a PKCE code_challenge, so the login flow can be forged (login CSRF) and an attacker's authorization code or token can be injected into the victim's session.
+remediation: Send an unguessable state bound to the user's session and verify it on the callback; use PKCE (S256) for every client.
+match:
+  - where: request.query
+    regex: '(?:^|&)response_type=([^&]+)'
+  - where: request.query
+    regex: '(?:^|&)client_id='
+  - where: request.query
+    not_regex: '(?:^|&)(?:state|code_challenge)='
+report: "Authorization request (response_type={{match}}) without state or PKCE"

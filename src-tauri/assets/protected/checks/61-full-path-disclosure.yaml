@@ -1,0 +1,14 @@
+id: full-path-disclosure
+name: Server file-system path disclosed
+type: passive
+severity: low
+confidence: tentative
+tags: [info-disclosure]
+description: The response reveals an absolute path on the server (web root, home directory, install folder). It helps an attacker aim path traversal, file inclusion and upload attacks, and often comes with a verbose error.
+remediation: Turn off detailed errors in production and stop echoing file paths in responses.
+match:
+  - where: response.header.content-type
+    not_regex: 'javascript|css|image|font'
+  - where: response.body
+    regex: '((?:/var/www|/usr/share/nginx|/home/[a-z0-9_.-]+/(?:public_html|www|htdocs|app|apps|src|sites)|/srv/(?:www|http|app)|/opt/[a-z0-9_.-]+/(?:webapps|www|app|htdocs))/[^\s"''<>:;,)]{2,120}|[A-Za-z]:\\(?:inetpub|wwwroot|xampp|wamp64|wamp)\\[^\s"''<>;,)]{2,120})'
+report: "Path: {{match}}"

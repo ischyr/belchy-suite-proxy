@@ -1,0 +1,48 @@
+body { width: 360px; background: var(--bg-app); }
+#head { display: flex; align-items: center; gap: 9px; padding: 11px 12px 10px; background: var(--bg-rail); border-bottom: 1px solid var(--border-soft); position: relative; }
+#head::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: linear-gradient(90deg, var(--grad-a), var(--grad-b) 60%, transparent); opacity: .7; }
+#head .logo-ic { width: 20px; height: 20px; filter: drop-shadow(0 1px 5px rgba(255, 106, 53, .4)); }
+#head .name { font-weight: 700; font-size: 14px; letter-spacing: -.01em; }
+.status { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 9px; border-radius: 20px; background: var(--bg-2); border: 1px solid var(--border-soft); font-size: 11.5px; color: var(--text-dim); cursor: pointer; transition: color .15s ease, border-color .15s ease; }
+.status:hover { border-color: var(--border); color: var(--text); }
+
+#tab { padding: 10px 12px 0; }
+.site { padding: 9px 11px; border-radius: 8px; background: var(--bg-2); border: 1px solid var(--border-soft); }
+.site .host { font: 600 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site .route { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--text-dim); min-width: 0; }
+.site .route .why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.site .route .ic { width: 13px; height: 13px; }
+.site .counts { margin-top: 3px; font-size: 11px; color: var(--text-faint); }
+
+#alerts { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 0; }
+#alerts:empty { display: none; }
+
+#modes { padding: 10px 8px 4px; display: flex; flex-direction: column; gap: 2px; }
+.cap { padding: 0 6px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint); }
+.mode { display: flex; align-items: center; gap: 11px; padding: 8px 9px; border-radius: 7px; cursor: pointer; border: 1px solid transparent; text-align: left; background: transparent; width: 100%; transition: background .18s ease, border-color .18s ease; }
+.mode:hover { background: var(--bg-2); }
+.mode.on { background: linear-gradient(90deg, var(--accent-soft), rgba(255, 106, 53, .03)); border-color: var(--accent-line); }
+.mode .mi { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; background: var(--bg-3); flex: none; position: relative; }
+.mode .mi .ic { width: 15px; height: 15px; color: var(--text-dim); transition: color .18s ease; }
+.mode.on .mi .ic { color: var(--accent); }
+.mode .mi .swatch { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg-app); }
+.mode .mt { flex: 1; min-width: 0; }
+.mode .mt .t { font-weight: 600; }
+.mode .mt .d { font-size: 11.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mode .radio { width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--bg-4); flex: none; display: grid; place-items: center; transition: border-color .18s ease; }
+.mode .radio::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); transform: scale(0); transition: transform .22s cubic-bezier(.3, 1.4, .5, 1); }
+.mode.on .radio { border-color: var(--accent); }
+.mode.on .radio::after { transform: scale(1); }
+
+#quick { display: flex; gap: 6px; padding: 6px 12px 10px; }
+#quick:empty { display: none; }
+#quick .btn { flex: 1; min-width: 0; }
+#quick .btn span { overflow: hidden; text-overflow: ellipsis; }
+#foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border-soft); background: var(--bg-1); }
+
+/* opening: the sections rise in once (re-renders after that don't animate) */
+body.intro #tab, body.intro #alerts, body.intro #modes, body.intro #quick { animation: fade-up .3s cubic-bezier(.2, .7, .2, 1) both; }
+body.intro #alerts { animation-delay: .03s; }
+body.intro #modes { animation-delay: .06s; }
+body.intro #quick { animation-delay: .09s; }
+#alerts .callout.new { animation: fade-up .26s cubic-bezier(.2, .8, .2, 1) both; }

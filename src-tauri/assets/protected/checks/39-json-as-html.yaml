@@ -1,0 +1,15 @@
+
+id: json-as-html
+name: JSON served as text/html
+type: passive
+severity: low
+confidence: firm
+tags: [xss, headers]
+description: A JSON response is labelled text/html, so a browser opening it directly may render attacker-controlled values as HTML.
+remediation: Serve JSON as application/json and send X-Content-Type-Options nosniff.
+match:
+  - where: response.header.content-type
+    contains: "text/html"
+  - where: response.body
+    regex: '^\s*(\{\s*"[^"]+"\s*:|\[\s*\{\s*")'
+report: "{{host}} serves JSON with a text/html content type"

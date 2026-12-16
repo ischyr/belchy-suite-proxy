@@ -1,0 +1,15 @@
+id: cookie-samesite-none-insecure
+name: SameSite=None cookie without Secure
+type: passive
+run_for: host
+severity: low
+confidence: firm
+tags: [cookies]
+description: A cookie is set with SameSite=None but without Secure. Browsers reject it (so a feature may silently break), and where it is accepted it is sent on cross-site requests over plain HTTP.
+remediation: Add Secure to every SameSite=None cookie — or use SameSite=Lax if the cookie isn't needed cross-site.
+match:
+  - where: response.header.set-cookie
+    regex: '(?im)^([^=;\s]+)=[^\n]*;\s*samesite\s*=\s*none\b'
+  - where: response.header.set-cookie
+    not_regex: '(?im)^[^\n]*;\s*samesite\s*=\s*none\b[^\n]*;\s*secure\b|(?im)^[^\n]*;\s*secure\b[^\n]*;\s*samesite\s*=\s*none\b'
+report: "{{match}} is SameSite=None without Secure"

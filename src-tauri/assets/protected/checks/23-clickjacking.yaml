@@ -1,0 +1,19 @@
+
+id: clickjacking
+name: Clickjacking — framing not restricted
+type: passive
+run_for: host
+severity: low
+confidence: firm
+tags: [clickjacking, headers]
+description: This HTML page sets neither X-Frame-Options nor a CSP frame-ancestors directive, so another site can frame it and trick users into clicking hidden controls.
+remediation: Send X-Frame-Options DENY/SAMEORIGIN, or better a Content-Security-Policy with frame-ancestors.
+condition: all
+match:
+  - where: response.header.content-type
+    contains: "text/html"
+  - where: response.header.x-frame-options
+    exists: false
+  - where: response.header.content-security-policy
+    not_contains: "frame-ancestors"
+report: "{{host}} serves HTML that can be framed (no X-Frame-Options or CSP frame-ancestors)."

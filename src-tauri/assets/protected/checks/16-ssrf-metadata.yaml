@@ -1,0 +1,22 @@
+
+id: ssrf-metadata
+name: Server-side request forgery (cloud metadata)
+type: active
+run_for: parameter
+severity: high
+confidence: firm
+tags: [ssrf]
+description: The parameter is fetched server-side. Pointing it at the cloud metadata service returned instance metadata or credentials — a high-impact SSRF.
+remediation: Validate and allow-list outbound URLs; block link-local/internal ranges and the metadata IP, and require IMDSv2.
+payloads:
+  - "http://169.254.169.254/latest/meta-data/"
+  - "http://169.254.169.254/latest/meta-data/iam/security-credentials/"
+  - "http://169.254.169.254/latest/dynamic/instance-identity/document"
+  - "http://metadata.google.internal/computeMetadata/v1/instance/"
+  - "http://[fd00:ec2::254]/latest/meta-data/"
+insert: replace
+match:
+  - where: response.body
+    regex: '(?i)(\bami-id\b|ami-launch-index|"AccessKeyId"|"SecretAccessKey"|"instanceId"\s*:|"availabilityZone"\s*:|service-accounts/|"numericProjectId"|\bmachine-type\b)'
+    absent_in_baseline: true
+report: "{{param}} fetched the cloud metadata service (SSRF): {{match}}"

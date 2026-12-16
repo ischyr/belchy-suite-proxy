@@ -1,0 +1,17 @@
+
+id: cookie-without-samesite
+name: Cookie set without SameSite
+type: passive
+run_for: host
+severity: low
+confidence: tentative
+tags: [cookies, csrf]
+condition: all
+description: A cookie is set without a SameSite attribute, weakening defence-in-depth against CSRF and cross-site leaks.
+remediation: Set SameSite=Lax (or Strict) on cookies, and None only with Secure for genuine cross-site needs.
+match:
+  - where: response.header.set-cookie
+    exists: true
+  - where: response.header.set-cookie
+    not_regex: '(?i);\s*samesite'
+report: "{{host}} sets a cookie without a SameSite attribute."

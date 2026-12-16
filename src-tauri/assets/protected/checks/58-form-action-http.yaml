@@ -1,0 +1,16 @@
+id: form-action-http
+name: HTTPS page submits a form over plain HTTP
+type: passive
+severity: medium
+confidence: firm
+tags: [transport]
+description: A page served over HTTPS contains a form whose action is an http:// URL, so whatever the user submits (often credentials) crosses the network unencrypted.
+remediation: Point every form action at an https:// URL (or a relative URL) and add upgrade-insecure-requests to the CSP.
+match:
+  - where: request.url
+    regex: '^https://'
+  - where: response.header.content-type
+    contains: "html"
+  - where: response.body
+    regex: '<form[^>]*\baction\s*=\s*["'']?(http://[^"''\s>]+)'
+report: "Form posts to {{match}}"

@@ -1,0 +1,15 @@
+
+id: basic-auth-over-http
+name: Basic authentication over plain HTTP
+type: passive
+severity: high
+confidence: certain
+tags: [transport, auth]
+description: Credentials are sent with HTTP Basic authentication over an unencrypted connection, so anyone on the network path can read them.
+remediation: Serve the site over HTTPS only and redirect HTTP to HTTPS before any credentials are requested.
+match:
+  - where: request.url
+    regex: '^http://'
+  - where: request.header.authorization
+    regex: '^\s*(basic)\s'
+report: "Basic credentials sent in clear text to {{host}}"

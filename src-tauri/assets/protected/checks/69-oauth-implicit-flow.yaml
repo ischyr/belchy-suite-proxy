@@ -1,0 +1,12 @@
+id: oauth-implicit-flow
+name: OAuth implicit flow in use (tokens in the URL)
+type: passive
+severity: low
+confidence: firm
+tags: [oauth]
+description: The client asks for an access token directly from the authorization endpoint (response_type=token). The token comes back in the URL fragment, where it can leak through history, Referer, open redirects and injected scripts, and it cannot be bound to the client. OAuth 2.1 removes the implicit flow.
+remediation: Use the authorization code flow with PKCE.
+match:
+  - where: request.query
+    regex: '(?:^|&)response_type=((?:id_token(?:%20|\+| ))?token(?:(?:%20|\+| )id_token)?)(?:&|$)'
+report: "response_type={{match}}"

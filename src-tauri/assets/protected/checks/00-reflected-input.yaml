@@ -1,0 +1,21 @@
+
+id: reflected-input
+name: Reflected input (possible XSS)
+type: active
+run_for: parameter
+severity: medium
+confidence: tentative
+tags: [xss]
+description: |
+  A parameter's value is echoed in an HTML response without encoding.
+  Where it lands in an HTML context this is usually cross-site scripting.
+remediation: Encode output for the context it is written into (HTML body, attribute, JavaScript, URL).
+payloads:
+  - "blchy{{random}}<\"'>"
+insert: replace
+match:
+  - where: response.header.content-type
+    contains: html
+  - where: response.body
+    contains: "{{payload}}"
+report: "{{payload}} came back unencoded from {{param}}."

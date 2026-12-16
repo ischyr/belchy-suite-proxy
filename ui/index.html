@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Belchy</title>
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <!-- custom themed title bar (window is frameless) -->
+  <div id="titlebar" data-tauri-drag-region>
+    <div class="tb-left" data-tauri-drag-region>
+      <div class="tb-logo" data-icon="logo" data-tauri-drag-region></div>
+      <span class="tb-title" id="tb-title" data-tauri-drag-region>Belchy</span>
+    </div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="tb-min" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2 6h8"/></svg>
+      </button>
+      <button class="tb-btn" id="tb-max" title="Maximize" aria-label="Maximize">
+        <svg class="ic-max" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg>
+        <svg class="ic-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="2.2" y="3.6" width="6.2" height="6.2" rx="1"/><path d="M4 3.6V2.4a1 1 0 0 1 1-1h4.4a1 1 0 0 1 1 1V7a1 1 0 0 1-1 1H8.4"/></svg>
+      </button>
+      <button class="tb-btn close" id="tb-close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+      </button>
+    </div>
+  </div>
+  <div id="app">
+    <!-- tool dock -->
+    <aside id="rail">
+      <div class="rail-logo" data-icon="logo" title="Belchy"></div>
+      <nav id="nav">
+        <button class="nav-item" data-view="dashboard" title="Dashboard — running tasks"><i data-icon="dashboard"></i><span>Dashboard</span></button>
+        <button class="nav-item" data-view="assistant" title="AI Assistant: guide or autonomous agent"><i data-icon="spark"></i><span>Assistant</span></button>
+        <button class="nav-item" data-view="ask" title="Ask the project: questions about this project’s data, answered with links to it"><i data-icon="ask"></i><span>Ask</span></button>
+        <div class="rail-caption">Capture</div>
+        <button class="nav-item" data-view="history" title="HTTP History  (Alt+1)"><i data-icon="history"></i><span>History</span></button>
+        <button class="nav-item" data-view="sitemap" title="Sitemap  (Alt+2)"><i data-icon="sitemap"></i><span>Sitemap</span></button>
+        <button class="nav-item" data-view="files" title="Files: every file and endpoint seen, with web-root path candidates for LFI"><i data-icon="file"></i><span>Files</span></button>
+        <button class="nav-item" data-view="graph" title="Exploration graph: the whole engagement as one live map — assets, facts, hypotheses, vulns"><i data-icon="graph"></i><span>Graph</span></button>
+        <button class="nav-item" data-view="params" title="Parameter inventory: every input seen, with types, values and flags"><i data-icon="braces"></i><span>Params</span></button>
+        <button class="nav-item" data-view="tokenjar" title="Cookie &amp; token jar: every cookie, bearer / API token and JWT seen — decoded, with flags and which requests used it"><i data-icon="cookie"></i><span>Jar</span></button>
+        <button class="nav-item" data-view="intercept" title="Intercept  (Alt+3)"><i data-icon="intercept"></i><span>Intercept</span><b class="badge" id="intercept-badge" hidden></b></button>
+        <div class="rail-caption">Attack</div>
+        <button class="nav-item" data-view="repeater" title="Repeater  (Alt+4)"><i data-icon="repeater"></i><span>Repeater</span></button>
+        <button class="nav-item" data-view="minimize" title="Request minimizer — smallest request that still works"><i data-icon="scissors"></i><span>Minimizer</span></button>
+        <button class="nav-item" data-view="soap" title="SOAP workbench: WSDL projects, WS-Security, certificates, probes and test cases"><i data-icon="envelope"></i><span>SOAP</span></button>
+        <button class="nav-item" data-view="xxe" title="XXE workbench: analyse XML and build/send XXE payloads"><i data-icon="xml"></i><span>XXE</span></button>
+        <button class="nav-item" data-view="upload" title="File upload tester: extension / Content-Type / magic-byte matrix, then fetch what was stored"><i data-icon="upload"></i><span>Upload</span></button>
+        <button class="nav-item" data-view="intruder" title="Intruder  (Alt+5)"><i data-icon="intruder"></i><span>Intruder</span></button>
+        <button class="nav-item" data-view="fuzzer" title="Fuzzer  (Alt+6)"><i data-icon="crosshair"></i><span>Fuzzer</span></button>
+        <button class="nav-item" data-view="bypasser" title="403/401 bypass"><i data-icon="bypass"></i><span>Bypasser</span></button>
+        <button class="nav-item" data-view="autopilot" title="Autopilot: an AI agent works one parameter within a budget and safe mode"><i data-icon="pilot"></i><span>Autopilot</span></button>
+        <button class="nav-item" data-view="macros" title="Macros  (Alt+7)"><i data-icon="macro"></i><span>Macros</span></button>
+        <button class="nav-item" data-view="accounts" title="Test accounts vault + built-in 2FA authenticator"><i data-icon="key"></i><span>Accounts</span></button>
+        <button class="nav-item" data-view="jwt" title="JWT editor"><i data-icon="jwt"></i><span>JWT</span></button>
+        <button class="nav-item" data-view="oauth" title="OAuth / OIDC helper — PKCE, auth-code flow, token decode"><i data-icon="lock"></i><span>OAuth</span></button>
+        <div class="rail-caption">Scan</div>
+        <button class="nav-item" data-view="scanning" title="Scanning: web estate discovery across address ranges"><i data-icon="radar"></i><span>Scanning</span></button>
+        <button class="nav-item" data-view="checks" title="Checks &amp; issues  (Alt+8)"><i data-icon="shieldcheck"></i><span>Checks</span><b class="badge" id="checks-badge" hidden></b></button>
+        <button class="nav-item" data-view="aiscan" title="AI scan: the model picks what to check on each in-scope request (OWASP Top 10) and checks it"><i data-icon="spark"></i><span>AI scan</span></button>
+        <button class="nav-item" data-view="authz" title="Access control  (Alt+9)"><i data-icon="key"></i><span>Access</span></button>
+        <button class="nav-item" data-view="authmatrix" title="Auth matrix: replay the history as every test account and spot broken access control"><i data-icon="matrix"></i><span>Matrix</span></button>
+        <button class="nav-item" data-view="idor" title="IDOR watch: one test account receiving another account's data, spotted passively"><i data-icon="users"></i><span>IDOR</span></button>
+        <button class="nav-item" data-view="cors" title="CORS tester — probe Origin reflection"><i data-icon="globe"></i><span>CORS</span></button>
+        <button class="nav-item" data-view="headers" title="Security headers &amp; TLS: grade CSP, HSTS, cookies, CORS, framing and TLS per host"><i data-icon="shield"></i><span>Headers</span></button>
+        <button class="nav-item" data-view="ratelimit" title="Rate-limit tester: is the endpoint limited, and can the limit be bypassed?"><i data-icon="gauge"></i><span>Rate limit</span></button>
+        <button class="nav-item" data-view="smuggle" title="Request smuggling: safe timing-only CL.TE / TE.CL / CL.CL desync probes"><i data-icon="swap"></i><span>Smuggling</span></button>
+        <button class="nav-item" data-view="cache" title="Web cache poisoning &amp; deception: unkeyed-input reflection and path-confusion, safe cache-buster per probe"><i data-icon="layers"></i><span>Cache</span></button>
+        <button class="nav-item" data-view="nuclei" title="Run Nuclei templates (community library or your own) against your targets"><i data-icon="nuclei"></i><span>Nuclei</span></button>
+        <div class="rail-caption">Tools</div>
+        <button class="nav-item" data-view="coverage" title="Coverage map: every endpoint, what was tested, coverage per host"><i data-icon="pie"></i><span>Coverage</span></button>
+        <button class="nav-item" data-view="checklist" title="Testing checklist: OWASP WSTG + Top 10, ticked per project"><i data-icon="checklist"></i><span>Checklist</span></button>
+        <button class="nav-item" data-view="decoder" title="Decoder  (Alt+0)"><i data-icon="decoder"></i><span>Decoder</span></button>
+        <button class="nav-item" data-view="comparer" title="Comparer"><i data-icon="comparer"></i><span>Comparer</span></button>
+        <button class="nav-item" data-view="organizer" title="Organizer — parked requests"><i data-icon="organizer"></i><span>Organizer</span></button>
+        <button class="nav-item" data-view="wordlists" title="Wordlist library"><i data-icon="wordlist"></i><span>Wordlists</span></button>
+        <button class="nav-item" data-view="jsrecon" title="JS analyzer — API calls, routes, GraphQL, flags and secrets in the app's JavaScript, matched against what was requested"><i data-icon="search"></i><span>JS analyzer</span></button>
+        <button class="nav-item" data-view="apispec" title="API spec: an OpenAPI document built from your traffic"><i data-icon="file"></i><span>API spec</span></button>
+        <button class="nav-item" data-view="extensions" title="Extensions"><i data-icon="puzzle"></i><span>Extensions</span></button>
+      </nav>
+      <div class="nav-bottom">
+        <button class="nav-item" data-view="scope" title="Target scope"><i data-icon="scope"></i><span>Scope</span></button>
+        <button class="nav-item" data-view="help" title="Help: every tool and topic, searchable (Shift+F1)"><i data-icon="help"></i><span>Help</span></button>
+        <button class="nav-item" data-view="guide" title="Guide: every web vulnerability — what it is, how to spot and exploit it, and the tool for it"><i data-icon="book"></i><span>Guide</span></button>
+        <button class="nav-item" data-view="settings" title="Settings"><i data-icon="settings"></i><span>Settings</span></button>
+      </div>
+    </aside>
+
+    <main id="main">
+      <!-- workspace header: project / tool  ·  control strip  ·  intercept switch -->
+      <header id="topbar">
+        <div class="crumbs">
+          <button class="crumb-project" id="project-chip">
+            <i data-icon="database"></i><span id="project-name">—</span><i data-icon="chevronDown" class="crumb-caret"></i>
+          </button>
+          <span class="crumb-sep">/</span>
+          <div class="crumb-tool">
+            <div class="topbar-title" id="view-title"></div>
+            <div class="topbar-sub" id="view-sub"></div>
+          </div>
+          <button class="help-btn" id="help-btn" title="Help for this page (F1)" aria-label="Help for this page"><i data-icon="help"></i></button>
+        </div>
+        <div class="spacer"></div>
+        <div class="strip">
+          <button class="strip-item" id="palette-btn" title="Command palette: jump to any page, request, issue or action (Ctrl+K)"><i data-icon="search"></i><span>Search</span><kbd>Ctrl K</kbd></button>
+          <button class="strip-item pf-none" id="profile-chip" title="Proxy profiles"><span class="pf-dot"></span><span id="profile-chip-value">No profile</span><i data-icon="chevronDown" class="pf-caret"></i></button>
+          <button class="strip-item" id="proxy-pill" title="Proxy listener — click for settings"><span class="dot"></span><span id="proxy-pill-text">Starting…</span></button>
+          <button class="strip-item" id="scope-chip" title="Target scope"><i data-icon="scope"></i><span id="scope-chip-value">All hosts</span></button>
+          <button class="strip-item" id="ca-btn" title="Generate / export / trust the CA certificate"><i data-icon="cert"></i><span>CA cert</span></button>
+          <button class="strip-item" id="browser-btn" title="Open a browser routed through Belchy"><i data-icon="globe"></i><span>Browser</span></button>
+        </div>
+        <button class="icpt" id="intercept-toggle" title="Toggle interception (Ctrl+Shift+I)">
+          <span class="icpt-label">Intercept</span>
+          <span class="icpt-track"><span class="icpt-knob"></span></span>
+          <span class="icpt-state" id="intercept-state">Off</span>
+        </button>
+      </header>
+      <div id="license-banner" class="lic-banner" hidden></div>
+      <div id="views">
+        <section class="view" id="view-dashboard"></section>
+        <section class="view" id="view-sitemap"></section>
+        <section class="view" id="view-files"></section>
+        <section class="view" id="view-graph"></section>
+        <section class="view" id="view-history"></section>
+        <section class="view" id="view-intercept"></section>
+        <section class="view" id="view-repeater"></section>
+        <section class="view" id="view-minimize"></section>
+        <section class="view" id="view-intruder"></section>
+        <section class="view" id="view-fuzzer"></section>
+        <section class="view" id="view-bypasser"></section>
+        <section class="view" id="view-macros"></section>
+        <section class="view" id="view-jwt"></section>
+        <section class="view" id="view-oauth"></section>
+        <section class="view" id="view-cors"></section>
+        <section class="view" id="view-headers"></section>
+        <section class="view" id="view-xxe"></section>
+        <section class="view" id="view-upload"></section>
+        <section class="view" id="view-assistant"></section>
+        <section class="view" id="view-ask"></section>
+        <section class="view" id="view-params"></section>
+        <section class="view" id="view-tokenjar"></section>
+        <section class="view" id="view-ratelimit"></section>
+        <section class="view" id="view-smuggle"></section>
+        <section class="view" id="view-cache"></section>
+        <section class="view" id="view-nuclei"></section>
+        <section class="view" id="view-accounts"></section>
+        <section class="view" id="view-soap"></section>
+        <section class="view" id="view-checklist"></section>
+        <section class="view" id="view-checks"></section>
+        <section class="view" id="view-authz"></section>
+        <section class="view" id="view-authmatrix"></section>
+        <section class="view" id="view-idor"></section>
+        <section class="view" id="view-scanning"></section>
+        <section class="view" id="view-autopilot"></section>
+        <section class="view" id="view-aiscan"></section>
+        <section class="view" id="view-apispec"></section>
+        <section class="view" id="view-coverage"></section>
+        <section class="view" id="view-help"></section>
+        <section class="view" id="view-decoder"></section>
+        <section class="view" id="view-comparer"></section>
+        <section class="view" id="view-organizer"></section>
+        <section class="view" id="view-wordlists"></section>
+        <section class="view" id="view-jsrecon"></section>
+        <section class="view" id="view-extensions"></section>
+        <section class="view" id="view-scope"></section>
+        <section class="view" id="view-guide"></section>
+        <section class="view" id="view-settings"></section>
+      </div>
+    </main>
+
+    <!-- status bar -->
+    <footer id="statusbar">
+      <span class="sb-item" id="sb-proxy"><span class="dot"></span><span id="sb-proxy-text">Proxy starting…</span></span>
+      <span class="sb-item" id="sb-requests">0 requests</span>
+      <span class="sb-item" id="sb-intercept">Intercept off</span>
+      <button class="sb-item sb-btn sb-ai" id="sb-ai" hidden></button>
+      <div class="spacer"></div>
+      <span class="sb-item" id="sb-project"></span>
+      <button class="sb-item sb-btn" id="sb-theme" title="Switch between dark and light theme"></button>
+      <span class="sb-item sb-version" id="sb-version"></span>
+    </footer>
+  </div>
+  <div id="overlay-root"></div>
+  <div id="toasts"></div>
+</body>
+</html>

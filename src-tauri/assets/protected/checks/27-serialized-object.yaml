@@ -1,0 +1,16 @@
+
+id: serialized-object
+name: Serialized object in request (deserialization surface)
+type: passive
+severity: medium
+confidence: tentative
+tags: [deserialization]
+condition: any
+description: The request carries what looks like a serialized object (Java, PHP or .NET). If the server deserializes untrusted input, this can lead to remote code execution.
+remediation: Do not deserialize untrusted data; use a data-only format (JSON) with strict schemas and signed/validated tokens.
+match:
+  - where: request.headers
+    regex: 'rO0AB[0-9A-Za-z+/]{6}|aced0005|O:\d+:"[A-Za-z_]|__VIEWSTATE='
+  - where: request.body
+    regex: 'rO0AB[0-9A-Za-z+/]{6}|aced0005|O:\d+:"[A-Za-z_]|__VIEWSTATE='
+report: "A serialized object is sent in the request — a possible insecure-deserialization entry point ({{match}})."

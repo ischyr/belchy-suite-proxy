@@ -1,0 +1,14 @@
+id: jsonp-endpoint
+name: JSONP endpoint
+type: passive
+severity: low
+confidence: tentative
+tags: [cors, csp]
+description: The endpoint wraps its response in a caller-chosen JavaScript function. Any site can load it with a script tag and read the data with the victim's cookies (cross-site data theft), and it can be used to bypass a Content-Security-Policy that allows this host.
+remediation: Replace JSONP with CORS restricted to trusted origins; if JSONP must stay, serve only public data and restrict the callback to a fixed name.
+match:
+  - where: request.query
+    regex: '(?:^|&)(?:callback|jsonp|jsoncallback|cb|jsonpcallback)=([A-Za-z_$][\w$.]{0,60})(?:&|$)'
+  - where: response.body
+    regex: '^\s*(?:/\*\*/\s*)?(?:typeof\s+[\w$.]+\s*===?\s*["'']function["'']\s*&&\s*)?[A-Za-z_$][\w$.]*\s*\(\s*[\[{"]'
+report: "Callback {{match}}"

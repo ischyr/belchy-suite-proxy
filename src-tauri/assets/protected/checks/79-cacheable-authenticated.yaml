@@ -1,0 +1,20 @@
+id: cacheable-authenticated
+name: Authenticated API response cacheable by shared caches
+type: passive
+severity: low
+confidence: tentative
+tags: [cache, info-disclosure]
+description: A request authenticated with an Authorization header gets a response marked public (or with s-maxage) and without private / no-store. A CDN or proxy may store this user's data and serve it to others.
+remediation: Send Cache-Control "private, no-store" on every per-user response, and Vary on Authorization if anything must be cached.
+match:
+  - where: request.header.authorization
+    exists: true
+  - where: response.status
+    equals: 200
+  - where: response.header.content-type
+    regex: 'json|xml|html'
+  - where: response.header.cache-control
+    regex: '(\bpublic\b|s-maxage\s*=\s*[1-9]\d*)'
+  - where: response.header.cache-control
+    not_regex: 'private|no-store'
+report: "Cache-Control ({{match}}) lets shared caches store this authenticated response"

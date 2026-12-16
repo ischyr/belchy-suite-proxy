@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Belchy — Activation</title>
+  <script src="js/theme-boot.js"></script>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/license.js"></script>
+</head>
+<body class="lic-window">
+  <!-- same frameless title bar as the main window -->
+  <div id="titlebar" data-tauri-drag-region>
+    <div class="tb-left" data-tauri-drag-region>
+      <div class="tb-logo" data-icon="logo" data-tauri-drag-region></div>
+      <span class="tb-title" id="tb-title" data-tauri-drag-region>Belchy — Activation</span>
+    </div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="tb-min" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2 6h8"/></svg>
+      </button>
+      <button class="tb-btn" id="tb-max" title="Maximize" aria-label="Maximize">
+        <svg class="ic-max" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg>
+        <svg class="ic-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><rect x="2.2" y="3.6" width="6.2" height="6.2" rx="1"/><path d="M4 3.6V2.4a1 1 0 0 1 1-1h4.4a1 1 0 0 1 1 1V7a1 1 0 0 1-1 1H8.4"/></svg>
+      </button>
+      <button class="tb-btn close" id="tb-close" title="Close" aria-label="Close">
+        <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <main class="lic-main">
+    <header class="lic-head">
+      <span class="lic-mark" data-icon="logo"></span>
+      <div class="lic-heading">
+        <div class="lic-title">Activate Belchy</div>
+        <div class="lic-sub">This copy needs a licence key. Activation is offline and tied to this machine — nothing is sent anywhere.</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="lic-machine" title="Your machine fingerprint — the activation is locked to it">
+        <span class="lic-machine-label">This machine</span>
+        <code class="mono" id="fp">…</code>
+      </div>
+    </header>
+
+    <div class="lic-state" id="state" hidden></div>
+
+    <div class="lic-grid">
+      <section class="card lic-step" id="step1">
+        <div class="card-head">
+          <span class="lic-num">1</span><span class="card-title">Licence key</span>
+          <div class="spacer"></div><span class="lic-done">Accepted</span>
+        </div>
+        <div class="card-body lic-body">
+          <div class="lic-hint">Paste the licence key you were given, then Continue.</div>
+          <textarea class="textarea lic-ta" id="key" spellcheck="false" placeholder="Paste your Belchy licence key here…"></textarea>
+          <div class="lic-keyinfo" id="keyinfo" hidden></div>
+          <div class="row">
+            <button class="btn primary" id="continue">Continue</button>
+            <span class="lic-msg" id="msg1"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card lic-step off" id="step2">
+        <div class="card-head">
+          <span class="lic-num">2</span><span class="card-title">Manual activation</span>
+          <div class="spacer"></div><span class="lic-done">Activated</span>
+        </div>
+        <div class="card-body lic-body">
+          <div class="lic-hint">Send the activation request to the Belchy owner. They return an activation response — paste it below. It only works on this machine.</div>
+          <div class="lic-field">
+            <div class="label">Activation request — send this</div>
+            <textarea class="textarea lic-ta" id="request" readonly spellcheck="false"></textarea>
+            <div class="row"><button class="btn" id="copy"><span data-icon="copy"></span><span id="copy-label">Copy request</span></button></div>
+          </div>
+          <div class="lic-field">
+            <div class="label">Activation response — paste it here</div>
+            <textarea class="textarea lic-ta" id="response" spellcheck="false" placeholder="Paste the activation response from the owner…"></textarea>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="activate">Activate</button>
+            <span class="lic-msg" id="msg2"></span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

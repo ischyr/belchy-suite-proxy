@@ -1,0 +1,17 @@
+
+id: risky-methods-allowed
+name: Risky HTTP methods advertised
+type: active
+run_for: host
+severity: info
+confidence: tentative
+tags: [misconfiguration, webdav]
+description: OPTIONS advertises methods such as PUT, DELETE or WebDAV verbs. Check whether they really work without authorisation.
+remediation: Allow only the methods the application needs.
+request:
+  method: OPTIONS
+  path: /
+match:
+  - where: response.header.allow
+    regex: '\b(PUT|DELETE|PROPFIND|PROPPATCH|MKCOL|MOVE|COPY|LOCK)\b'
+report: "{{host}} advertises {{match}} (Allow: header)"

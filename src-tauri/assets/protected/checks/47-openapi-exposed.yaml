@@ -1,0 +1,19 @@
+
+id: openapi-exposed
+name: API description (OpenAPI / Swagger) exposed
+type: active
+run_for: host
+severity: info
+confidence: certain
+tags: [recon, api]
+description: The API description is public. Not a flaw by itself, but it lists every endpoint and parameter — import it to test endpoints the UI never calls.
+remediation: Publish API documentation only where intended; otherwise require authentication.
+request:
+  method: GET
+  path: /v3/api-docs
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    regex: '"(openapi|swagger)"\s*:\s*"([0-9.]+)"'
+report: "{{host}}/v3/api-docs is public ({{match}})"

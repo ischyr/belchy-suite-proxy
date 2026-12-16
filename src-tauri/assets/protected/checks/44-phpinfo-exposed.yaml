@@ -1,0 +1,21 @@
+
+id: phpinfo-exposed
+name: phpinfo() page exposed
+type: active
+run_for: host
+severity: medium
+confidence: certain
+tags: [info-disclosure, php]
+description: A phpinfo() page shows the PHP configuration, loaded modules, paths and environment variables (sometimes secrets).
+remediation: Remove phpinfo pages from production.
+request:
+  method: GET
+  path: /phpinfo.php
+match:
+  - where: response.status
+    equals: 200
+  - where: response.body
+    regex: '(PHP Version [0-9.]+)'
+  - where: response.body
+    contains: "phpinfo()"
+report: "{{host}}/phpinfo.php is exposed ({{match}})"

@@ -1,0 +1,19 @@
+
+id: crlf-injection
+name: CRLF / HTTP response header injection
+type: active
+run_for: parameter
+severity: medium
+confidence: firm
+tags: [crlf, injection]
+description: A carriage-return/line-feed in the parameter is reflected into the response headers, letting an attacker inject headers (and sometimes a response body).
+remediation: Strip CR and LF from any user input used in response headers, redirects or cookies.
+payloads:
+  - "\r\nBlchy-Injected:{{random}}"
+  - "\nBlchy-Injected:{{random}}"
+  - "x\r\nBlchy-Injected:{{random}}"
+insert: append
+match:
+  - where: response.header.blchy-injected
+    contains: "{{random}}"
+report: "{{param}} injected a response header via CRLF (Blchy-Injected: {{match}})."
