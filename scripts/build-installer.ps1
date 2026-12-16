@@ -14,6 +14,16 @@ param([switch]$SkipApp, [switch]$Unprotected)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
+# Keep local paths (user profile, checkout folder) out of the binaries: Rust stores the source
+# path of every crate in panic messages, e.g. C:\Users\<you>\.cargo\registry\src\...
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+  "--remap-path-prefix=$cargoHome=/cargo",
+  "--remap-path-prefix=$rustupHome=/rustup",
+  "--remap-path-prefix=$root=/belchy"
+) -join [char]0x1f
+
 $conf = Get-Content (Join-Path $root 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
 $version = $conf.version
 
