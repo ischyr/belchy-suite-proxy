@@ -586,9 +586,9 @@ export function init(el) {
     h('button', { 'data-m': 'probe', onclick: () => { side = 'probe'; showSide(); } }, 'Probe response'));
   const ph = reqPane.el.querySelector('.pane-head');
   if (ph) ph.append(msgSeg);
-  detailEl = h('div', { class: 'ja-detail empty' }, factsEl, codeEl, actsEl, reqPane.el);
+  detailEl = h('div', { class: 'card ja-detail empty' }, factsEl, codeEl, actsEl, reqPane.el);
 
-  const tablesEl = h('div', { class: 'ja-tables' }, ...TABS.map(([k]) => tables[k].el));
+  const tablesEl = h('div', { class: 'card ja-tables' }, ...TABS.map(([k]) => tables[k].el));
   root.append(h('div', { class: 'ja-page' }, toolbar, filterBar, progressEl, split([tablesEl, detailEl], { dir: 'h', key: 'ja-main', initial: 0.58, min: 320 })));
 
   listen('jsrecon:changed', debounce(() => { if (root.closest('.view.active')) reload(); }, 700));

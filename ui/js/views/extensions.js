@@ -523,9 +523,9 @@ function apiView() {
   const doc = h('div', { class: 'xa-doc' });
   for (const s of API_SECTIONS) {
     const sec = h('section', { class: 'xa-sec', id: `xa-${s.id}` },
-      h('h3', {}, s.title),
+      h('div', { class: 'xa-text' }, h('h3', {}, s.title),
       (s.text || []).map((t) => h('p', {}, t)),
-      s.rows ? h('table', { class: 'xa-table' }, h('tbody', {}, s.rows.map(([a, b]) => h('tr', {}, h('td', { class: 'mono' }, a), h('td', {}, b))))) : null,
+      s.rows ? h('table', { class: 'xa-table' }, h('tbody', {}, s.rows.map(([a, b]) => h('tr', {}, h('td', { class: 'mono' }, a), h('td', {}, b))))) : null),
       s.code ? codeBlock(s.code, 'js') : null);
     doc.append(sec);
     nav.append(h('button', { class: 'xa-link', 'data-id': s.id, onclick: () => sec.scrollIntoView({ block: 'start', behavior: 'smooth' }) }, s.title));

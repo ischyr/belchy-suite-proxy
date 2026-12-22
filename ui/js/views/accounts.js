@@ -219,7 +219,7 @@ function renderPlaceholders() {
 
 function renderForm() {
   if (!cur) {
-    formEl.replaceChildren(h('div', { class: 'va-placeholder' }, list.length ? 'Select an account, or create a new one.' : ''));
+    formEl.replaceChildren(h('div', { class: 'va-placeholder' }, list.length ? 'Select an account, or create a new one.' : 'Login details, sessions and 2FA codes of the selected account open here.'));
     return;
   }
   const pw = bindInput('password', { type: 'password', class: 'input sm mono' });

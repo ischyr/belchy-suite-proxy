@@ -10,6 +10,7 @@ import { on, emit, state } from '../store.js';
 import { pget, pset } from '../pstore.js';
 import { sendRequestToRepeater, sendRequestToIntruder, sendRequestToFuzzer, runActiveChecks } from '../actions.js';
 import { viewerMenu } from '../menus.js';
+import { startJob } from '../jobs.js';
 import { inScope } from '../scopematch.js';
 import { vaultAccounts, refreshVault } from '../vault.js';
 import { importClientCert } from '../netsettings.js';
@@ -437,7 +438,7 @@ async function showExchange(id) {
 function renderMain() {
   mainEl.replaceChildren();
   const p = sel && proj(sel.pid);
-  if (!p) { mainEl.append(h('div', { class: 'sp-placeholder' }, data.projects.length ? 'Select an interface, operation or request.' : '')); return; }
+  if (!p) { mainEl.append(h('div', { class: 'sp-placeholder' }, data.projects.length ? 'Select an interface, operation or request.' : 'Operations, requests, probes and test cases of the imported WSDL open here.')); return; }
   if (sel.kind === 'project') return projectView(p);
   if (sel.kind === 'iface') return ifaceView(p, ifaceOf(p, sel.iface));
   if (sel.kind === 'request') { const r = reqOf(p, sel.rid); return r ? requestView(p, r) : projectView(p); }
@@ -811,13 +812,18 @@ function testView(p, t) {
     results = [];
     const rows = parseCsv(t.data || '');
     const iterations = rows.length ? rows : [null];
+    const steps = t.steps.filter((s) => s.enabled !== false).length;
+    const job = startJob({ kind: 'soaptest', title: `SOAP test “${t.name}”`, target: p.name || '', view: 'soap', total: steps * iterations.length, unit: 'steps', onStop: () => { stopFlag = true; }, stopped: () => stopFlag });
     for (let ri = 0; ri < iterations.length && !stopFlag; ri++) {
       const props = { ...(iterations[ri] || {}) };
       const responses = {};
       let prev = null;
       for (const s of t.steps) {
+        await job.gate();
         if (stopFlag) break;
         if (s.enabled === false) continue;
+        job.progress(results.length);
+        job.label(s.name || STEP_LABEL[s.type]);
         const base = { step: s.id, name: s.name || STEP_LABEL[s.type], row: rows.length ? ri : null };
         if (s.type === 'props') {
           for (const line of (s.text || '').split('\n')) { const i = line.indexOf('='); if (i > 0) props[line.slice(0, i).trim()] = substitute(line.slice(i + 1).trim(), props); }
@@ -853,6 +859,8 @@ function testView(p, t) {
         drawSteps();
       }
     }
+    job.progress(results.length);
+    job.end();
     running = false;
     runBtn.disabled = false;
     stopBtn.disabled = true;

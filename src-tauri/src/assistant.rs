@@ -885,12 +885,27 @@ pub async fn run(eng: Arc<Engine>, run_id: u64, history: Vec<Value>, mode: Mode)
     let ev = Events { app: eng.app.clone(), run: run_id };
     let cfg = eng.assistant.config();
     let mut out = Vec::new();
+    // a run that may send requests is a job like any other
+    let job = (mode == Mode::Agent).then(|| {
+        let ask = history.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or("");
+        crate::jobs::begin(crate::jobs::Start {
+            kind: "assistant",
+            id: run_id.to_string(),
+            title: "Assistant agent".into(),
+            target: ask.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect(),
+            view: "assistant",
+            ..Default::default()
+        })
+    });
     let res = agent_loop(&eng, &run, &ev, &cfg, mode, &history, &mut out).await;
     let (error, stopped) = match res {
         Ok(()) => (None, false),
         Err(e) if is_stop(&e) => (None, true),
         Err(e) => (Some(format!("{e:#}")), false),
     };
+    if let Some(j) = job {
+        j.end(stopped, error.clone());
+    }
     RunResult { messages: out, error, stopped, requests: run.requests.load(Ordering::SeqCst) }
 }
 
@@ -904,7 +919,10 @@ async fn agent_loop(eng: &Arc<Engine>, run: &Run, ev: &Events, cfg: &AiConfig, m
     let mut send_temperature = true;
     let mut cancel = run.cancel.subscribe();
     let mut step = 0;
+    let job = crate::jobs::handle("assistant", ev.run);
     while step < cfg.max_steps.max(1) {
+        job.label(&format!("step {} of {}", step + 1, cfg.max_steps.max(1)));
+        job.gate(|| *cancel.borrow()).await;
         let messages = build_messages(&system, history, out, deepseek);
         let mut body = json!({ "model": profile.model, "messages": messages, "stream": true });
         if send_temperature {
@@ -1517,7 +1535,12 @@ async fn t_http(eng: &Arc<Engine>, run: &Run, ev: &Events, cfg: &AiConfig, a: &V
         }
     }
 
-    run.requests.fetch_add(1, Ordering::SeqCst);
+    let job = crate::jobs::handle("assistant", ev.run);
+    job.gate(|| *cancel.borrow()).await;
+    if *cancel.borrow() {
+        bail!(STOPPED);
+    }
+    job.progress(run.requests.fetch_add(1, Ordering::SeqCst) as usize + 1, 0);
     crate::throttle::wait(&target.host).await;
     // vault placeholders are filled only here: the model never sees the secrets
     let sent = crate::vault::expand(&text);

@@ -1,7 +1,7 @@
 // Checks: custom security tests written in YAML (like Burp's BChecks) and the issues they find.
 //  • Checks tab — list (passive / active, enabled toggles) + YAML editor with live validation
 //  • Issues tab — everything found by passive checks on proxy traffic, active scans and extensions
-import { h, toast, split, debounce, contextMenu, confirmDialog, statusClass, esc, fmtBytes, toggleSwitch, copyText } from '../util.js';
+import { h, toast, split, debounce, contextMenu, confirmDialog, statusClass, esc, fmtBytes, toggleSwitch, copyText, masonry } from '../util.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditor, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -37,7 +37,7 @@ report: "{{payload}} was reflected by {{param}}"
 
 let mode = 'audit';
 let checks = [];
-let auditEl;
+let auditEl, offlineEl, auditGrid;
 let selected = null; // file of the check in the editor
 let dirty = false;
 let issues = [];
@@ -87,7 +87,7 @@ function renderAudit() {
   const allOn = total > 0 && onCount === total;
   const la = !!(state.settings && state.settings.live_audit);
   const passive = state.settings ? state.settings.passive_checks !== false : true;
-  auditEl.textContent = '';
+  const scroll = auditEl.scrollTop;
 
   // master control
   const liveSw = toggleSwitch('Scan everything in scope as you browse', la, async (v) => {
@@ -118,21 +118,19 @@ function renderAudit() {
         h('span', {}, h('i', { class: 'cov-dot cov-tool' }), 'tool'),
         h('span', {}, h('i', { class: 'cov-dot cov-off' }), 'off'),
         h('span', {}, h('i', { class: 'cov-dot cov-gap' }), 'gap'))));
-  auditEl.append(master);
 
   // offline readiness
-  const offline = h('div', { class: 'card cov-offline' });
-  auditEl.append(offline);
-  updateOffline(offline);
+  // (one element for good: rebuilding it on every change made the page jump)
+  offlineEl ||= h('div', { class: 'card cov-offline' });
 
   // catalog
-  const catalog = h('div', { class: 'cov-catalog' });
-  for (const g of groups) {
-    const onN = g.items.filter((it) => it.status === 'live').length;
-    catalog.append(h('div', { class: 'cov-group' }, g.group, h('span', { class: 'cov-group-n' }, `${onN}/${g.items.length}`)));
-    for (const it of g.items) catalog.append(covRow(it));
-  }
-  auditEl.append(catalog);
+  auditGrid ||= masonry({ min: 600, max: 3 });
+  auditGrid.set(groups.map((g) => h('div', { class: 'cov-catalog' },
+    h('div', { class: 'cov-group' }, g.group, h('span', { class: 'cov-group-n' }, `${g.items.filter((it) => it.status === 'live').length}/${g.items.length}`)),
+    g.items.map(covRow))));
+  auditEl.replaceChildren(h('div', { class: 'cov-top' }, master, offlineEl), auditGrid);
+  auditEl.scrollTop = scroll; // "Turn on" far down the list must not jump back to the top
+  updateOffline(offlineEl);
 }
 
 async function updateOffline(el) {

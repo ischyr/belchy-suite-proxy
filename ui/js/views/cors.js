@@ -1,18 +1,21 @@
 // CORS tester: fire one request with a matrix of Origin values and show which ones the server
 // reflects into Access-Control-Allow-Origin (and whether credentials are allowed). HTTP goes
 // through the Repeater send; verdicts are computed from the response's ACA-* headers.
-import { h, toast, split, parseUrlTarget, statusClass } from '../util.js';
+import { h, toast, split, parseUrlTarget, statusClass, originOf } from '../util.js';
 import { iconEl } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { invoke } from '../api.js';
 import { on } from '../store.js';
 import { requestEditorMenu, viewerMenu } from '../menus.js';
+import { startJob } from '../jobs.js';
 
 const DEFAULT_REQ = 'GET /api/data HTTP/1.1\nHost: example.com\nAccept: */*\nConnection: close\n\n';
 let reqPane, respPane, sentPane, hostIn, portIn, schemeSel, customTa, preflightCb, tableEl, countEl, runBtn;
 let target = { host: 'example.com', port: 443, tls: true };
 let rows = [];
 let selIdx = -1;
+let running = false;
+let stop = false;
 
 const SEV = { crit: ['Critical', 'red'], high: ['High', 'red'], med: ['Medium', 'yellow'], info: ['Info', 'blue'], none: ['—', ''] };
 
@@ -89,26 +92,41 @@ async function probe(origin, kind, desc) {
 }
 
 async function run() {
+  if (running) { stop = true; return; }
   readTarget();
   if (!target.host) return toast('Set a target host', 'warn');
-  runBtn.disabled = true;
-  runBtn.querySelector('span').textContent = 'Testing…';
+  running = true;
+  stop = false;
+  runBtn.replaceChild(iconEl('stop'), runBtn.firstChild);
+  runBtn.querySelector('span').textContent = 'Stop';
   rows = [];
   selIdx = -1;
   sentPane.setEmpty('Testing…');
   respPane.setEmpty('Testing…');
   render();
+  const list = variants();
+  const job = startJob({ kind: 'cors', title: 'CORS test', target: originOf(target), view: 'cors', total: list.length, unit: 'origins', onStop: () => { stop = true; }, stopped: () => stop });
+  let done = 0;
   try {
-    for (const [origin, kind, desc] of variants()) {
+    for (const [origin, kind, desc] of list) {
+      job.label(origin);
+      await job.gate();
+      if (stop) break;
       rows.push(await probe(origin, kind, desc));
-      if (preflightCb.checked && kind !== 'legit') {
+      if (preflightCb.checked && kind !== 'legit' && !stop) {
+        await job.gate();
+        if (stop) break;
         const pf = await probePreflight(origin, kind);
         if (pf) rows.push(pf);
       }
+      job.progress(++done);
+      job.found(rows.filter((r) => ['crit', 'high', 'med'].includes(r.sev)).length);
       render();
     }
   } finally {
-    runBtn.disabled = false;
+    job.end();
+    running = false;
+    runBtn.replaceChild(iconEl('globe'), runBtn.firstChild);
     runBtn.querySelector('span').textContent = 'Run CORS test';
     selectWorst();
   }

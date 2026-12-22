@@ -11,6 +11,7 @@ import { emit } from '../store.js';
 import { pget, pset } from '../pstore.js';
 import { requestEditorMenu, viewerMenu } from '../menus.js';
 import { sendRequestToRepeater, sendRequestToIntruder } from '../actions.js';
+import { startJob } from '../jobs.js';
 import { KINDS, kindsFor, buildCandidates, learnNames, estimate, mine, parseReq } from '../paramminer.js';
 import { PARAM_NAMES, HEADER_NAMES } from '../minerwords.js';
 
@@ -162,21 +163,24 @@ async function start() {
   const r0 = parseReq(text);
   const started = Date.now();
   let found = 0;
+  const job = startJob({ kind: 'params', title: 'Parameter discovery', target: origin + r0.url.split('?')[0], view: 'params', unit: 'batches', onStop: () => { stopFlag = true; setStatus('Stopping…'); }, stopped: () => stopFlag });
 
   const res = await mine({
     request: text, candidates, send: sendText, batch, values: opts.values,
     concurrency: opts.concurrency, delay: opts.delay, cacheBuster: opts.cacheBuster,
     stopped: () => stopFlag,
+    gate: job.gate,
     emit: (ev) => {
       if (ev.type === 'request') {
         reqRows.push({ id: ev.n, n: ev.n, purpose: ev.purpose, kind: ev.kind, count: ev.count, status: ev.status, ms: ev.ms, len: ev.raw ? ev.raw.length : null, text: ev.text, raw: ev.raw, error: ev.error });
         if (reqRows.length > 400) reqRows[reqRows.length - 401].raw = null; // keep memory bounded
         if (reqRows.length % 8 === 0 || ev.purpose !== 'batch') scheduleReqTable();
       } else if (ev.type === 'note') addNote(ev.level, ev.text);
-      else if (ev.type === 'progress') setStatus(`${ev.done}/${ev.batches} batches · ${ev.sent} requests · ${ev.found} found${ev.errors ? ` · ${ev.errors} errors` : ''}`);
-      else if (ev.type === 'finding') { found++; storeFinding(ev.finding, { origin, method: r0.method, path: r0.url.split('?')[0] }); }
+      else if (ev.type === 'progress') { job.progress(ev.done, ev.batches); setStatus(`${ev.done}/${ev.batches} batches · ${ev.sent} requests · ${ev.found} found${ev.errors ? ` · ${ev.errors} errors` : ''}`); }
+      else if (ev.type === 'finding') { found++; job.found(found); storeFinding(ev.finding, { origin, method: r0.method, path: r0.url.split('?')[0] }); }
     },
   });
+  job.end({ error: res.error });
   scheduleReqTable();
   running = false;
   startBtn.hidden = false;

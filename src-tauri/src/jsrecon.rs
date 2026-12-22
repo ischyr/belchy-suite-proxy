@@ -1007,14 +1007,16 @@ impl JsRecon {
             return Err("Already fetching".into());
         }
         me.cancel.store(false, Ordering::SeqCst);
-        let res = Self::fetch_inner(&eng, guess_maps).await;
+        let job = crate::jobs::begin(crate::jobs::Start { kind: "jsfetch", id: "1".into(), title: "JS source maps and chunks".into(), view: "jsrecon", ..Default::default() });
+        let res = Self::fetch_inner(&eng, guess_maps, &job.handle()).await;
+        job.end(res.as_ref().map_or(false, |s| s.stopped), res.as_ref().err().cloned());
         me.fetching.store(false, Ordering::SeqCst);
         me.save(&eng, true);
         let _ = eng.app.emit("jsrecon:changed", ());
         res
     }
 
-    async fn fetch_inner(eng: &Arc<Engine>, guess_maps: bool) -> Result<FetchSummary, String> {
+    async fn fetch_inner(eng: &Arc<Engine>, guess_maps: bool, job: &crate::jobs::Handle) -> Result<FetchSummary, String> {
         let me = &eng.js_recon;
         if guess_maps {
             let files: Vec<(String, Target)> = {
@@ -1032,6 +1034,7 @@ impl JsRecon {
         };
         let has_scope = eng.settings().scope.iter().any(|s| !s.trim().is_empty() && !s.trim().starts_with(['!', '-']));
         loop {
+            job.gate(|| me.cancel.load(Ordering::SeqCst)).await;
             if me.cancel.load(Ordering::SeqCst) || sum.requests >= FETCH_PER_RUN {
                 sum.stopped = me.cancel.load(Ordering::SeqCst);
                 break;
@@ -1056,6 +1059,8 @@ impl JsRecon {
                 continue;
             }
             let pending_total = me.st.lock().refs.iter().filter(|r| r.state.is_empty()).count();
+            job.progress(sum.requests as usize, sum.requests as usize + pending_total + 1);
+            job.label(&r.url);
             let _ = eng.app.emit("jsrecon:progress", serde_json::json!({ "phase": "fetch", "done": sum.requests, "left": pending_total, "url": r.url }));
             let mut urls = vec![r.url.clone()];
             if !r.alt.is_empty() {
@@ -1155,19 +1160,23 @@ impl JsRecon {
             return Err("A probe is already running".into());
         }
         me.cancel.store(false, Ordering::SeqCst);
-        let res = Self::probe_inner(&eng, ids, writes).await;
+        let job = crate::jobs::begin(crate::jobs::Start { kind: "jsprobe", id: "1".into(), title: "JS endpoint probe".into(), view: "jsrecon", total: ids.len() as u64, unit: "endpoints", ..Default::default() });
+        let res = Self::probe_inner(&eng, ids, writes, &job.handle()).await;
+        job.end(res.as_ref().map_or(false, |s| s.stopped), res.as_ref().err().cloned());
         me.probing.store(false, Ordering::SeqCst);
         me.save(&eng, true);
         let _ = eng.app.emit("jsrecon:changed", ());
         res
     }
 
-    async fn probe_inner(eng: &Arc<Engine>, ids: Vec<u64>, writes: bool) -> Result<ProbeSummary, String> {
+    async fn probe_inner(eng: &Arc<Engine>, ids: Vec<u64>, writes: bool, job: &crate::jobs::Handle) -> Result<ProbeSummary, String> {
         let me = &eng.js_recon;
         let mut sum = ProbeSummary::default();
         let mut baselines: HashMap<String, (u16, usize, String)> = HashMap::new();
         let total = ids.len();
         for (k, id) in ids.into_iter().enumerate() {
+            job.progress(k, total);
+            job.gate(|| me.cancel.load(Ordering::SeqCst)).await;
             if me.cancel.load(Ordering::SeqCst) {
                 sum.stopped = true;
                 break;
@@ -1241,6 +1250,7 @@ impl JsRecon {
                     x.probe = Some(p);
                 }
             }
+            job.progress(k + 1, total);
             if k % 10 == 9 {
                 let _ = eng.app.emit("jsrecon:changed", ());
             }

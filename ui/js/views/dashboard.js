@@ -1,8 +1,8 @@
 // Dashboard: the engagement at a glance. Everything here is computed from data Belchy already
-// has (History summaries, issues, parameter inventory, JS recon, OOB, checklist, tasks), and
+// has (History summaries, issues, parameter inventory, JS recon, OOB, checklist, jobs), and
 // most rows are links into the page that owns the data (History opens pre-filtered).
 //
-// Layout: metric tiles · status strip + quick actions · running tasks · activity timeline ·
+// Layout: metric tiles · status strip + quick actions · running jobs · activity timeline ·
 // findings / traffic / coverage · interesting endpoints / parameters · hosts · recon / OOB / outliers.
 //
 // History aggregates are cached per data version (bumped on history events), so the 1 s timer
@@ -16,6 +16,7 @@ import { inScope } from '../scopematch.js';
 import { pget } from '../pstore.js';
 import { CATEGORIES as CL_CATS } from '../checklist-data.js';
 import { isRunning } from '../extensions.js';
+import { jobs, jobList, jobButtons, onJobs, summary, toggleJobs } from '../jobs.js';
 
 const SEVS = ['critical', 'high', 'medium', 'low', 'info'];
 const SEV_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
@@ -34,7 +35,6 @@ const INTERESTING = [
   ['errors', 'Server errors (5xx)', 'Unhandled exceptions often mean unsanitised input reached something', (r) => r.status >= 500],
 ];
 
-const tasks = new Map();
 let issues = [];
 let oob = null;
 let oobHits = [];
@@ -154,101 +154,13 @@ function aggregate() {
   return agg;
 }
 
-// ============================================================================ tasks
-
-async function stopAll() {
-  try { await invoke('checks_scan_stop_all'); } catch { /* ignore */ }
-  if (state.settings && state.settings.live_audit) { try { await saveSettings({ live_audit: false }); } catch { /* ignore */ } }
-  for (const t of tasks.values()) {
-    if (!t.finished && !t.stopped) {
-      if (t.kind === 'intruder') invoke('intruder_stop', { id: t.id }).catch(() => {});
-      if (t.kind === 'nuclei') invoke('nuclei_stop').catch(() => {});
-      t.stopped = true;
-      t.endedAt = t.endedAt || Date.now();
-    }
-  }
-  renderAll();
-}
-
-function upsertScan(p) {
-  let t = tasks.get('scan:' + p.id);
-  if (!t) { t = { key: 'scan:' + p.id, kind: 'scan', id: p.id, name: 'Active scan', startedAt: Date.now() }; tasks.set(t.key, t); }
-  Object.assign(t, { done: p.done, total: p.total, issues: p.issues, label: p.label, finished: p.finished });
-  if (p.finished && !t.endedAt) t.endedAt = Date.now();
-  scheduleLight();
-}
-
-function upsertNuclei(p) {
-  let t = tasks.get('nuc:' + p.id);
-  if (!t) { t = { key: 'nuc:' + p.id, kind: 'nuclei', id: p.id, name: 'Nuclei scan', startedAt: Date.now() - (p.elapsed_ms || 0) }; tasks.set(t.key, t); }
-  Object.assign(t, { done: p.done, total: p.total, issues: p.matched, label: p.label, finished: p.finished && !p.stopped, stopped: !!p.stopped, requests: p.requests,
-    sub: `${p.templates.toLocaleString()} templates × ${p.targets.toLocaleString()} target${p.targets === 1 ? '' : 's'}` });
-  if (p.finished && !t.endedAt) t.endedAt = Date.now();
-  scheduleLight();
-}
-
-async function upsertAttack(p) {
-  let t = tasks.get('atk:' + p.id);
-  if (!t) {
-    t = { key: 'atk:' + p.id, kind: 'intruder', id: p.id, name: 'Attack', startedAt: Date.now(), done: 0, total: p.total };
-    tasks.set(t.key, t);
-    try { const info = await invoke('intruder_info', { id: p.id }); if (info) { t.name = info.name || 'Attack'; t.target = info.target; } } catch { /* ignore */ }
-  }
-  t.done = Math.max(t.done || 0, p.done);
-  t.total = p.total;
-  t.finished = p.finished;
-  if (p.finished && !t.endedAt) t.endedAt = Date.now();
-  scheduleLight();
-}
-
-async function stopTask(t) {
-  t.stopping = true;
-  scheduleLight();
-  try { await invoke(t.kind === 'scan' ? 'checks_scan_stop' : t.kind === 'nuclei' ? 'nuclei_stop' : 'intruder_stop', { id: t.id }); t.stopped = true; } catch { /* ignore */ }
-}
-
-function openTask(t) {
-  if (t.kind === 'scan') goIssues(); else if (t.kind === 'nuclei') emit('navigate', 'nuclei'); else invoke('open_attack_window', { id: t.id }).catch(() => {});
-}
-
-function taskCard(t) {
-  const running = !t.finished && !t.stopped;
-  // a finished task is complete, whatever its up-front estimate said (scans estimate their total)
-  const pct = t.finished && !t.stopped ? 100 : t.total ? Math.min(100, Math.round((t.done / t.total) * 100)) : running ? 0 : 100;
-  const cls = t.stopped ? 'stopped' : t.finished ? 'done' : 'running';
-  const elapsed = (t.endedAt || Date.now()) - t.startedAt;
-  const rate = elapsed > 1500 && t.done ? t.done / (elapsed / 1000) : 0;
-  const eta = running && rate && t.total ? (t.total - t.done) / rate : 0;
-  return h('div', { class: 'dash-task ' + cls },
-    h('div', { class: 'dash-task-head' },
-      h('span', { class: 'dash-task-icon', html: icon(t.kind === 'scan' ? 'shieldcheck' : t.kind === 'nuclei' ? 'nuclei' : 'intruder') }),
-      h('div', { class: 'dash-task-id' },
-        h('div', { class: 'dash-task-name' }, t.name),
-        h('div', { class: 'dash-task-sub' }, `${t.kind === 'scan' ? 'Active scan' : t.kind === 'nuclei' ? t.sub || 'Nuclei' : 'Intruder'}${t.target ? ' · ' + t.target.host : ''}${running && t.label ? ' · ' + t.label : ''}`)),
-      h('span', { class: 'dash-chip ' + cls }, t.stopped ? 'Stopped' : t.finished ? 'Finished' : 'Running'),
-      h('span', { class: 'dash-task-time' }, fmtDur(elapsed))),
-    h('div', { class: 'dash-bar' + (running ? ' live' : '') }, h('div', { class: 'dash-bar-fill', style: { width: pct + '%' } })),
-    h('div', { class: 'dash-task-foot' },
-      h('span', { class: 'dash-task-metric' }, running || t.kind !== 'scan' ? `${(t.done || 0).toLocaleString()} / ${(t.total || 0).toLocaleString()} ${t.kind === 'nuclei' ? 'template runs' : 'requests'} · ${pct}%` : `${(t.done || 0).toLocaleString()} requests`),
-      rate ? h('span', { class: 'dash-task-metric' }, t.kind === 'nuclei' ? `${(t.requests || 0).toLocaleString()} requests` : `${rate.toFixed(rate < 10 ? 1 : 0)} req/s`) : null,
-      eta ? h('span', { class: 'dash-task-metric' }, `~${fmtDur(eta * 1000)} left`) : null,
-      t.kind === 'scan' || t.kind === 'nuclei' ? h('span', { class: 'dash-task-metric accent' }, `${(t.issues || 0).toLocaleString()} ${t.kind === 'nuclei' ? 'match' + (t.issues === 1 ? '' : 'es') : 'issue' + (t.issues === 1 ? '' : 's')}`) : null,
-      h('div', { class: 'spacer' }),
-      running
-        ? h('button', { class: 'btn ghost sm danger', disabled: !!t.stopping, onclick: () => stopTask(t) }, iconEl('stop'), t.stopping ? 'Stopping…' : 'Stop')
-        : h('button', { class: 'btn ghost sm', onclick: () => { tasks.delete(t.key); renderTasks(); renderTiles(); } }, iconEl('x'), 'Dismiss'),
-      h('button', { class: 'btn sm', onclick: () => openTask(t) }, iconEl(t.kind === 'scan' ? 'shieldcheck' : t.kind === 'nuclei' ? 'nuclei' : 'external'), 'Open')));
-}
+// ============================================================================ jobs
 
 function renderTasks() {
-  const all = [...tasks.values()].sort((a, b) => (Number(b.finished || b.stopped ? 0 : 1) - Number(a.finished || a.stopped ? 0 : 1)) || b.startedAt - a.startedAt);
-  const anyRunning = all.some((t) => !t.finished && !t.stopped) || (state.settings && state.settings.live_audit);
-  els.tasksWrap.hidden = !all.length && !anyRunning;
-  els.clearBtn.style.visibility = all.some((t) => t.finished || t.stopped) ? 'visible' : 'hidden';
-  els.stopAllBtn.style.display = anyRunning ? '' : 'none';
-  els.tasks.textContent = '';
-  if (!all.length) appendAll(els.tasks, empty('Live audit is on: in-scope traffic is scanned as it arrives.'));
-  for (const t of all) appendAll(els.tasks, taskCard(t));
+  const live = !!state.settings?.live_audit;
+  els.tasksWrap.hidden = !live && !jobs().length;
+  els.jobTools.update();
+  els.jobList.update();
 }
 
 // ============================================================================ tiles + strip
@@ -271,8 +183,7 @@ function renderTiles() {
   let recent = 0;
   const rows = state.rows || [];
   for (let i = rows.length - 1; i >= 0 && now - rows[i].time_ms < 5 * 60e3; i--) recent++;
-  const running = [...tasks.values()].filter((t) => !t.finished && !t.stopped).length;
-  const finished = tasks.size - running;
+  const { active: running, paused, finished } = summary();
   const scopedHosts = [...a.hosts.values()].filter((x) => x.scoped).length;
   const highs = issues.filter((i) => SEV_RANK[i.severity] >= 3).length;
   const pl = params ? params.params : [];
@@ -286,7 +197,7 @@ function renderTiles() {
     tile('Parameters', params ? pl.length.toLocaleString() : '…', params ? `${flagged} interesting` : '', { onClick: () => emit('navigate', 'params') }),
     tile('Issues', String(issues.length), issues.length ? `${highs} high or critical` : 'none yet', { cls: highs ? 'warn' : '', onClick: goIssues }),
     tile('OOB hits', String(oobHits.length), oob && oob.listening ? 'listener up' : 'listener off', { cls: oobHits.length ? 'accent' : '', dot: oob && oob.listening ? 'on' : 'off', onClick: () => emit('navigate', 'settings') }),
-    tile('Tasks', String(running), finished ? `${finished} finished` : running ? 'running' : 'idle', { cls: running ? 'accent' : '' }));
+    tile('Jobs', String(running), paused ? `${paused} paused` : finished ? `${finished} finished` : running ? 'running' : 'idle', { cls: running ? 'accent' : '', onClick: () => toggleJobs(), title: 'Every running attack, scan and probe (Alt+J)' }));
 }
 
 function pill(label, value, cls = '', dot = null, onClick = null, title = '') {
@@ -729,11 +640,10 @@ async function refreshAsync(heavy = true) {
 export function init(r) {
   els.tiles = h('div', { class: 'dash-tiles db-tiles' });
   els.strip = h('div', { class: 'dash-strip' });
-  els.tasks = h('div', { class: 'dash-list' });
-  els.clearBtn = h('button', { class: 'btn ghost sm', onclick: () => { for (const [k, t] of tasks) if (t.finished || t.stopped) tasks.delete(k); renderTasks(); renderTiles(); } }, iconEl('trash'), 'Clear finished');
-  els.stopAllBtn = h('button', { class: 'btn ghost sm danger', title: 'Stop all running scans & attacks and clear the live-audit queue', onclick: stopAll, style: { display: 'none' } }, iconEl('stop'), 'Stop all');
+  els.jobList = jobList({ limit: 6, emptyText: 'Live audit is on: in-scope traffic is scanned as it arrives.' });
+  els.jobTools = jobButtons();
   els.tasksWrap = h('div', { class: 'db-tasks' },
-    h('div', { class: 'dash-section-head' }, h('span', { class: 'card-title' }, 'Tasks'), h('div', { class: 'spacer' }), els.stopAllBtn, els.clearBtn), els.tasks);
+    h('div', { class: 'dash-section-head' }, h('span', { class: 'card-title' }, 'Jobs'), h('div', { class: 'spacer' }), els.jobTools.el), els.jobList.el);
   for (const k of ['timeline', 'findings', 'traffic', 'coverage', 'interesting', 'params', 'hosts', 'recon', 'oob', 'outliers']) els[k] = h('div', { class: `card dash-card db-${k}` });
   els.masonry = h('div', { class: 'db-masonry' });
   els.cols = [];
@@ -756,9 +666,7 @@ export function init(r) {
   let lastW = 0;
   new ResizeObserver(() => { const w = els.masonry.clientWidth; if (w && w !== lastW) { lastW = w; layoutMasonry(); } }).observe(els.masonry);
 
-  listen('checks:progress', upsertScan);
-  listen('intruder:progress', upsertAttack);
-  listen('nuclei:progress', upsertNuclei);
+  onJobs(() => scheduleLight());
   listen('issues:new', (list) => { issues.push(...list); scheduleAll(); });
   listen('oob:hit', (i) => { oobHits.push(i); scheduleAll(); });
   const bump = () => { ver++; scheduleAll(); };

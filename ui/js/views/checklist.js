@@ -116,6 +116,7 @@ function rowFor(it, cat) {
       statusButtons(id),
       h('span', { class: 'cl-id' }, id),
       h('span', { class: 'cl-title' }, title, custom ? h('span', { class: 'cl-custom' }, 'custom') : null),
+      h('span', { class: 'cl-hint', title: how || null }, how || ''),
       h('span', { class: 'cl-tags' }, (tags || '').split(' ').filter(Boolean).map((t) => h('span', { class: 'cl-tag', title: TOP10[t] }, t))),
       h('span', { class: 'cl-aux' },
         issueChip(rel),

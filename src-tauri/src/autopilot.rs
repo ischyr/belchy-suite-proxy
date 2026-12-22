@@ -645,6 +645,17 @@ impl Autopilot {
         let me = self.clone();
         let eng = eng.clone();
         tauri::async_runtime::spawn(async move {
+            let (scan, param, origin) = (spec.scan, p.name.clone(), spec.target.origin());
+            let job = crate::jobs::begin(crate::jobs::Start {
+                kind: "autopilot",
+                id: id.to_string(),
+                title: format!("Autopilot #{id} · {param}"),
+                target: origin,
+                view: "autopilot",
+                total: budget as u64,
+                parent: scan.map(|s| crate::jobs::key("aiscan", s)),
+                ..Default::default()
+            });
             let mut ctx = Ctx { me: me.clone(), eng: eng.clone(), id, point: p, text: spec.request, target: spec.target, safe: spec.safe, budget, used: 0, base: None, tokens: Vec::new(), rx, blocked_in_row: 0 };
             let res = ctx.go(&ai).await;
             me.cancels.lock().remove(&id);
@@ -664,6 +675,10 @@ impl Autopilot {
                 }
             });
             me.save(&eng);
+            if me.get(id).and_then(|r| r.verdict).map_or(false, |v| v.outcome == "vulnerable") {
+                job.handle().found(1);
+            }
+            job.end(stopped, if stopped { None } else { res.err().filter(|e| e != STOPPED) });
         });
         Ok(id)
     }
@@ -750,6 +765,11 @@ impl Ctx {
         *self.rx.borrow()
     }
 
+    /// Waits while the run (or its AI scan) is paused.
+    async fn hold(&self) {
+        crate::jobs::handle("autopilot", self.id).gate(|| self.stopped()).await;
+    }
+
     fn add_step(&self, s: Step) {
         self.me.update(&self.eng, self.id, |r| {
             r.used = self.used;
@@ -764,7 +784,14 @@ impl Ctx {
 
     /// Sends `text`, recording it in History. (shot, entry id) or an error text.
     async fn send(&mut self, text: &str, label: &str) -> Result<(Shot, u64, Vec<u8>, Vec<u8>), (String, Option<u64>)> {
+        self.hold().await;
+        if self.stopped() {
+            return Err((STOPPED.into(), None));
+        }
         self.used += 1;
+        let job = crate::jobs::handle("autopilot", self.id);
+        job.progress(self.used as usize, self.budget as usize);
+        job.label(label);
         crate::throttle::wait(&self.target.host).await;
         let sent = crate::vault::expand(text);
         let raw = http::text_to_message(&sent, true, true);
@@ -887,6 +914,7 @@ The baseline response (start, masked):\n<response>\n{}\n</response>",
         let mut wrap_up = false;
         let max_turns = self.budget + 12;
         for _turn in 0..max_turns {
+            self.hold().await;
             if self.stopped() {
                 return Err(STOPPED.into());
             }

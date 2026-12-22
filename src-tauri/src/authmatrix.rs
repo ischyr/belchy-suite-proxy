@@ -317,6 +317,17 @@ impl Matrix {
     }
 
     async fn run(self: Arc<Self>, eng: Arc<Engine>, cfg: MatrixConfig, plan: Plan, candidates: Vec<Candidate>) {
+        let total = candidates.len();
+        let job = crate::jobs::begin(crate::jobs::Start {
+            kind: "authmatrix",
+            id: "1".into(),
+            title: format!("Auth matrix · {} {}", plan.columns.len(), if plan.columns.len() == 1 { "identity" } else { "identities" }),
+            target: candidates.first().map(|c| c.target.origin()).unwrap_or_default(),
+            view: "authmatrix",
+            total: total as u64,
+            ..Default::default()
+        });
+        let hold = job.handle();
         let plan = Arc::new(plan);
         let timeout = eng.timeout();
         let sem = Arc::new(tokio::sync::Semaphore::new(cfg.concurrency.clamp(1, 16)));
@@ -326,6 +337,7 @@ impl Matrix {
                 Ok(p) => p,
                 Err(_) => break,
             };
+            hold.gate(|| self.cancel.load(Ordering::SeqCst)).await;
             if self.cancel.load(Ordering::SeqCst) {
                 break;
             }
@@ -346,6 +358,7 @@ impl Matrix {
             p.clone()
         };
         self.running.store(false, Ordering::SeqCst);
+        job.end(self.cancel.load(Ordering::SeqCst) && progress.done < total, None);
         let _ = eng.app.emit("authmatrix:done", &progress);
     }
 
@@ -355,9 +368,11 @@ impl Matrix {
         let orig_status = http::status_of(&c.response);
         let orig_len = authz::decoded_len(&c.response);
         let base = strip_headers(&c.request, &plan.strip);
+        let hold = crate::jobs::handle("authmatrix", 1);
         let mut cells = Vec::with_capacity(plan.columns.len());
         let mut replays = Vec::with_capacity(plan.columns.len());
         for (i, col) in plan.columns.iter().enumerate() {
+            hold.gate(|| self.cancel.load(Ordering::SeqCst)).await;
             if self.cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -413,6 +428,9 @@ impl Matrix {
             p.done += 1;
             p.clone()
         };
+        hold.progress(progress.done, progress.total);
+        hold.found(self.rows.lock().iter().filter(|r| r.row.cells.iter().zip(plan.columns.iter()).any(|(c, col)| col.level == Level::Low && c.verdict == Verdict::Bypassed && !c.allowed)).count());
+        hold.label(&format!("{method} {url}"));
         let _ = eng.app.emit("authmatrix:row", serde_json::json!({ "row": row, "progress": progress }));
     }
 }

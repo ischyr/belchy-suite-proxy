@@ -475,13 +475,15 @@ async fn send(target: &Target, raw: &[u8], timeout: Duration) -> Sent {
 }
 
 pub async fn run(eng: &Engine, target: &Target, raw: &[u8], id: u64, opts: MinOpts) -> MinReport {
-    let report = run_inner(eng, target, raw, id, &opts).await;
+    let job = crate::jobs::begin(crate::jobs::Start { kind: "minimize", id: id.to_string(), title: "Request minimizer".into(), target: target.origin(), view: "minimize", ..Default::default() });
+    let report = run_inner(eng, target, raw, id, &opts, &job.handle()).await;
+    job.end(report.stopped, None);
     crate::runctl::finish(id);
     let _ = eng.app.emit("minimize:done", (id, &report));
     report
 }
 
-async fn run_inner(eng: &Engine, target: &Target, raw: &[u8], id: u64, opts: &MinOpts) -> MinReport {
+async fn run_inner(eng: &Engine, target: &Target, raw: &[u8], id: u64, opts: &MinOpts, job: &crate::jobs::Handle) -> MinReport {
     let app = &eng.app;
     let timeout = eng.timeout();
     let p = parse(raw);
@@ -545,6 +547,8 @@ async fn run_inner(eng: &Engine, target: &Target, raw: &[u8], id: u64, opts: &Mi
     }
     let mut red = Reducer::new(groups);
     while let Some(chunk) = red.next() {
+        job.progress(rep.requests as usize, 0);
+        job.gate(|| crate::runctl::cancelled(id)).await;
         if crate::runctl::cancelled(id) {
             rep.stopped = true;
             break;
@@ -560,6 +564,7 @@ async fn run_inner(eng: &Engine, target: &Target, raw: &[u8], id: u64, opts: &Mi
             None => (false, 0.0, format!("error: {}", s.error.clone().unwrap_or_default())),
         };
         let (label, kinds, names) = chunk_label(&p, &chunk);
+        job.label(&label);
         let verdict = if ok {
             "not needed — removed".to_string()
         } else if chunk.len() == 1 {

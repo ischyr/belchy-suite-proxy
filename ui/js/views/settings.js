@@ -13,8 +13,9 @@ import { impersonationCard } from '../impersonation.js';
 import { licenseCard } from '../edition.js';
 import { invisibleCard } from '../invisible.js';
 import { guardCard } from '../guard.js';
+import { settingsSearch, settingsPaletteItems } from '../settingsearch.js';
 
-let hostIn, portIn, timeoutIn, statusEl, caWrap;
+let hostIn, portIn, timeoutIn, statusEl, caWrap, search, pageEl;
 
 function renderStatus() {
   const s = state.status;
@@ -38,6 +39,8 @@ const SHORTCUTS = [
   ['New / close Repeater tab', 'Ctrl+T / Ctrl+W'],
   ['Start attack (Intruder)', 'Ctrl+Enter'],
   ['Switch tool (dock order)', 'Alt+1 … Alt+9, Alt+0'],
+  ['Running jobs', 'Alt+J'],
+  ['Search the settings (this page)', 'Ctrl+F'],
   ['Next / previous search match', 'Enter / Shift+Enter'],
 ];
 
@@ -210,9 +213,9 @@ export function init(root) {
   };
 
   root.append(
-    h(
+    pageEl = h(
       'div',
-      { class: 'page' },
+      { class: 'page set-page' },
       h(
         'div',
         { class: 'page-inner wide' },
@@ -272,6 +275,8 @@ export function init(root) {
       ),
     ),
   );
+  search = settingsSearch(pageEl);
+  root.prepend(search.el);
   renderFields();
   renderStatus();
   on('status', renderStatus);
@@ -282,3 +287,10 @@ export function show() {
   caWrap.textContent = '';
   if (state.ca) caWrap.append(caPanel());
 }
+
+export function onKey(e) {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); search.focus(); }
+}
+
+/** Every setting, for Ctrl+K (`open` shows this page). */
+export const paletteSettings = (open) => (pageEl ? settingsPaletteItems(pageEl, open) : []);

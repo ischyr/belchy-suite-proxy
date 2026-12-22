@@ -525,13 +525,15 @@ fn text(b: &[u8]) -> String {
 }
 
 pub async fn poison_run(eng: &Engine, target: &Target, base_request: &[u8], id: u64, opts: PoisonOpts) -> PoisonReport {
-    let report = poison_inner(eng, target, base_request, id, &opts).await;
+    let job = crate::jobs::begin(crate::jobs::Start { kind: "cachepoison", id: id.to_string(), title: "Cache poisoning".into(), target: target.origin(), view: "cache", unit: "inputs", ..Default::default() });
+    let report = poison_inner(eng, target, base_request, id, &opts, &job.handle()).await;
+    job.end(report.stopped, None);
     crate::runctl::finish(id);
     let _ = eng.app.emit("cachepoison:done", (id, &report));
     report
 }
 
-async fn poison_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, opts: &PoisonOpts) -> PoisonReport {
+async fn poison_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, opts: &PoisonOpts, job: &crate::jobs::Handle) -> PoisonReport {
     let app = &eng.app;
     let b = parse_base(base_request);
     let mut report = PoisonReport::default();
@@ -569,12 +571,18 @@ async fn poison_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u6
     let orig_cookie = b.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.clone());
 
     // --- probe each unkeyed-input candidate ---
-    for input in poison_inputs(&b, opts) {
+    let inputs = poison_inputs(&b, opts);
+    let total = inputs.len();
+    for (k, input) in inputs.into_iter().enumerate() {
+        job.progress(k, total);
+        job.found(report.findings.iter().filter(|f| f.verdict == "vulnerable").count());
+        job.gate(|| crate::runctl::cancelled(id)).await;
         if crate::runctl::cancelled(id) {
             report.stopped = true;
             break;
         }
         let label = input.label();
+        job.label(&label);
         let kind = input.kind();
         let cb = rand_hex(12);
         let q = merge_query(&b.query, &[(CB.to_string(), cb)]);
@@ -767,13 +775,15 @@ fn match_ratio(response: &[u8], markers: &[String]) -> f32 {
 }
 
 pub async fn deception_run(eng: &Engine, target: &Target, base_request: &[u8], id: u64) -> DeceptionReport {
-    let report = deception_inner(eng, target, base_request, id).await;
+    let job = crate::jobs::begin(crate::jobs::Start { kind: "cachedecept", id: id.to_string(), title: "Cache deception".into(), target: target.origin(), view: "cache", unit: "paths", ..Default::default() });
+    let report = deception_inner(eng, target, base_request, id, &job.handle()).await;
+    job.end(report.stopped, None);
     crate::runctl::finish(id);
     let _ = eng.app.emit("cachedecept:done", (id, &report));
     report
 }
 
-async fn deception_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64) -> DeceptionReport {
+async fn deception_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, job: &crate::jobs::Handle) -> DeceptionReport {
     let app = &eng.app;
     let b = parse_base(base_request);
     let mut report = DeceptionReport::default();
@@ -800,7 +810,13 @@ async fn deception_inner(eng: &Engine, target: &Target, base_request: &[u8], id:
     }
 
     // --- path-confusion variants ---
-    for (vpath, style) in deception_variants(&b.path, &rand_hex(10)) {
+    let variants = deception_variants(&b.path, &rand_hex(10));
+    let total = variants.len();
+    for (k, (vpath, style)) in variants.into_iter().enumerate() {
+        job.progress(k, total);
+        job.found(report.issues as usize);
+        job.label(&vpath);
+        job.gate(|| crate::runctl::cancelled(id)).await;
         if crate::runctl::cancelled(id) {
             report.stopped = true;
             report.note = format!("Stopped by user after {} variants.", report.findings.len());

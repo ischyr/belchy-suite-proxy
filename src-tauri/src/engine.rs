@@ -568,6 +568,7 @@ impl Engine {
         self.checks.seed_defaults();
         self.wordlists.seed();
         self.spawn_emitter();
+        crate::jobs::spawn_emitter(self.app.clone());
         self.spawn_live_audit();
         self.spawn_spiller();
         crate::livenotes::spawn(self.clone());
@@ -609,9 +610,45 @@ impl Engine {
                     continue;
                 }
                 let scan_items: Vec<crate::checks::ScanItem> = items.into_iter().map(|(target, request)| crate::checks::ScanItem { target, request }).collect();
-                let _ = eng.checks.start_scan(eng.app.clone(), eng.timeout(), scan_items, None, Some(eng.oob.clone()));
+                let _ = eng.checks.start_scan(eng.app.clone(), eng.timeout(), scan_items, None, Some(eng.oob.clone()), true);
             }
         });
+    }
+
+    /// Stops one job from the list through its tool's own stop.
+    pub fn job_stop(&self, key: &str) {
+        let Some(j) = crate::jobs::list().into_iter().find(|j| j.key == key && matches!(j.state.as_str(), "running" | "paused")) else { return };
+        let n: u64 = j.id.parse().unwrap_or(0);
+        match j.kind.as_str() {
+            "intruder" | "fuzzer" => self.intruder.stop(n),
+            "scan" => self.checks.stop_scan(n),
+            "nuclei" => self.nuclei.cancel(),
+            "bypass" => self.bypasser.cancel(),
+            "ratelimit" => self.ratelimit.cancel(),
+            "authmatrix" => self.authmatrix.stop(),
+            "autopilot" => self.autopilot.stop(n),
+            "aiscan" => self.ai_scan.stop(self, n),
+            "assistant" => self.assistant.stop(n),
+            "estate" => self.estate.stop(&j.id),
+            "urlx" => self.urlx.stop(&j.id),
+            "macro" => self.macros.stop(n),
+            "jsfetch" | "jsprobe" => self.js_recon.stop(),
+            _ => crate::runctl::cancel(n),
+        }
+        // last: this also releases a paused run, which must already see its stop
+        crate::jobs::mark_stopping(key);
+    }
+
+    /// Stops everything, including what is waiting to start (AI scan queue, live-audit queue).
+    pub fn jobs_stop_all(&self) {
+        let keys = crate::jobs::active_keys();
+        if keys.iter().any(|k| k.starts_with("aiscan:")) {
+            self.ai_scan.stop_all(self);
+        }
+        self.live_audit.reset();
+        for k in keys {
+            self.job_stop(&k);
+        }
     }
 
     /// Batches history updates so heavy traffic doesn't flood the UI.
@@ -1218,6 +1255,7 @@ impl Engine {
             };
         }
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        crate::jobs::dismiss(&[]);
         self.intercept.release_all(&self.app);
         if let Some(entries) = entries {
             let max = entries.last().map(|e| e.id).unwrap_or(0);

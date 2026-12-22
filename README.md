@@ -24,6 +24,7 @@
 🧰 **The whole toolkit.** History, Intercept, Repeater, Intruder, Fuzzer, Macros, scanner checks, native Nuclei templates, access-control testing and around 20 specialised tools, with Burp-style right-click menus everywhere.<br>
 🧩 **Custom actions.** Small JavaScript snippets as buttons in Repeater and Macros, for example "take the token from this response and put it in the next tab".<br>
 🕵️ **Looks like a real browser.** Optional Chrome TLS (JA3/JA4) and HTTP/2 fingerprints, plus a pause that lets you solve a CAPTCHA or bot challenge and then carries on.<br>
+🎛️ **Yours to arrange.** Star, hide and reorder the pages in the sidebar, or switch between sets such as *Web app* and *API test*. Every running attack, scan and probe is in one list, with pause and stop.<br>
 🗂️ **Projects in MongoDB.** History, scope, Repeater tabs, Intruder setup and macros are saved as you work, then reopened from the start screen.<br>
 📦 **Easy to hand over.** A themed Windows installer, and a Firefox extension that routes the browser through Belchy.
 
@@ -32,7 +33,7 @@
 ## A look around
 
 <p align="center">
-  <img src="assets/screenshots/dashboard.png" alt="The Dashboard: traffic, findings, coverage and running tasks">
+  <img src="assets/screenshots/dashboard.png" alt="The Dashboard: traffic, findings, coverage and running jobs">
 </p>
 <p align="center"><em>The Dashboard: traffic, findings by severity, testing coverage and what is running, for the whole engagement.</em></p>
 
@@ -70,6 +71,14 @@
 <tr>
 <td><b>Nuclei, built in.</b> Run the community templates, or your own, natively against your targets. Matches become issues.</td>
 <td><b>Building a macro.</b> Each request can run a custom action before it is sent and after its response.</td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/jobs.png" alt="The Jobs list with running, paused and finished runs"></td>
+<td width="50%"><img src="assets/screenshots/sidebar.png" alt="Customizing the sidebar"></td>
+</tr>
+<tr>
+<td><b>One list of running jobs.</b> Every attack, scan and probe, with progress, speed and time left. Pause or stop any of them from any page (<code>Alt+J</code>).</td>
+<td><b>Your own sidebar.</b> Choose which pages each set shows, drag them into order and star the ones you use most. Hidden pages stay under <i>More</i>.</td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/installer.png" alt="The Belchy setup wizard"></td>
@@ -176,7 +185,7 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 
 | Tool | What it does |
 | --- | --- |
-| **Dashboard** | Traffic, findings by severity, attack surface, testing coverage and running tasks. Live audit queues new in-scope requests for the checks. |
+| **Dashboard** | Traffic, findings by severity, attack surface, testing coverage and running jobs. Live audit queues new in-scope requests for the checks. |
 | **HTTP History** | Every request and response, filterable by text, scope, status and static assets. Pretty, Raw, Hex and Render views (live or sandboxed); gzip, deflate, brotli and chunked bodies are decoded. Import Burp XML and HAR. |
 | **Intercept** | Hold requests (and responses), edit them, Forward or Drop. Content-Length is fixed for you. Match & Replace rewrites traffic on the fly. |
 | **Sitemap / Scope** | Host and path tree, with include/exclude globs such as `*.example.com` and `!cdn.example.com`. |
@@ -271,6 +280,10 @@ Stored bodies are capped at 12 MB per response and 3 MB per request, because of 
 
 | Action | Keys |
 | --- | --- |
+| Command palette (pages, requests, actions, settings) | Ctrl+K |
+| Recently viewed | Ctrl+E |
+| Jobs: everything that is running | Alt+J |
+| Search the settings (on the Settings page) | Ctrl+F |
 | Toggle intercept | Ctrl+Shift+I |
 | Forward / Drop | Ctrl+Enter / Ctrl+D |
 | Send to Repeater / Intruder | Ctrl+R / Ctrl+I |
@@ -297,6 +310,7 @@ src-tauri/src/
   captcha.rs      challenge detection and the CAPTCHA pause
   race.rs         group sends: sequence, single connection, single-packet attack
   authz.rs, bypass.rs, ratelimit.rs, soap.rs, vault.rs, params.rs, jsrecon.rs, oob.rs …  the other tools
+  jobs.rs         the list of running jobs: progress, pause and stop for every tool
   engine.rs       shared state, history, settings, project switching
   project.rs      MongoDB projects, background batched writer
   trust.rs        CA install into Windows / Linux NSS + system / macOS trust stores

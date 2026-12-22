@@ -2,7 +2,7 @@
 // it, how to fix it, and which Belchy tool to use — plus the important HTTP headers, a glossary,
 // the issue catalog (CWE), categorised test cases and a pentest methodology. Everything is
 // searchable from one box and every entry of a kind has the same structure.
-import { h, esc, debounce, copyText, toast, store, save } from '../util.js';
+import { h, esc, debounce, copyText, toast, store, save, masonry } from '../util.js';
 import { iconEl } from '../icons.js';
 import { emit, on } from '../store.js';
 import { CATS, VULNS, HEADERS } from '../guide-data.js';
@@ -70,26 +70,24 @@ function renderVulnCat(catId) {
   const [, label] = CATS.find((c) => c[0] === catId) || [null, catId];
   const items = VULNS.filter((v) => v.cat === catId);
   main.append(sectionTitle(label, `${items.length} ${items.length === 1 ? 'entry' : 'entries'}`));
-  items.forEach((v) => main.append(vulnCard(v)));
+  main.append(masonry().set(items.map(vulnCard)));
 }
 function renderHeaders() {
   main.append(sectionTitle('HTTP security headers', `${HEADERS.length} headers`));
   main.append(h('p', { class: 'gv-intro' }, 'The headers that matter for security — what each does, the risk when it is missing or weak, how to test it, and the value to recommend.'));
-  HEADERS.forEach((hd) => main.append(headerCard(hd)));
+  main.append(masonry().set(HEADERS.map(headerCard)));
 }
 function renderTestcases() {
   main.append(sectionTitle('Common test cases', 'what to check, by area'));
-  TESTCASES.forEach((g) => {
-    main.append(h('div', { class: 'gv-tc-group' }, g.group));
-    g.rows.forEach((r) => main.append(h('div', { class: 'gv-tc-row' }, h('b', {}, r.name), h('span', {}, r.issues))));
-  });
+  main.append(masonry().set(TESTCASES.map((g) => h('div', { class: 'gv-card gv-tc' },
+    h('div', { class: 'gv-tc-group' }, g.group),
+    g.rows.map((r) => h('div', { class: 'gv-tc-row' }, h('b', {}, r.name), h('span', {}, r.issues)))))));
 }
 function renderMethodology() {
   main.append(sectionTitle('Methodology', 'blackbox + whitebox checklist'));
-  METHODOLOGY.forEach((m) => {
-    main.append(h('div', { class: 'gv-m-section' }, m.section));
-    main.append(h('ul', { class: 'gv-ul' }, m.items.map((x) => h('li', {}, x))));
-  });
+  main.append(masonry({ min: 420 }).set(METHODOLOGY.map((m) => h('div', { class: 'gv-card' },
+    h('div', { class: 'gv-m-section' }, m.section),
+    h('ul', { class: 'gv-ul' }, m.items.map((x) => h('li', {}, x)))))));
   main.append(sectionTitle('Topics covered', `${MINDEX.length} techniques`));
   main.append(h('div', { class: 'gv-chips' }, MINDEX.map((t) => h('span', { class: 'gv-chip' }, t))));
   main.append(sectionTitle('OWASP WSTG outline', `${WSTG.length} items`));
@@ -125,10 +123,7 @@ function renderSearch() {
   main.append(sectionTitle(`Search: “${q}”`, `${res.length} result${res.length === 1 ? '' : 's'}`));
   if (!res.length) { main.append(h('p', { class: 'gv-intro' }, 'No matches. Try a shorter term (e.g. “jwt”, “cache”, “samesite”).')); return; }
   const cap = res.slice(0, 200);
-  for (const r of cap) {
-    const wrap = h('div', { class: 'gv-result' }, h('span', { class: 'gv-result-kind' }, r.kind), r.el());
-    main.append(wrap);
-  }
+  main.append(masonry({ min: 620 }).set(cap.map((r) => h('div', { class: 'gv-result' }, h('span', { class: 'gv-result-kind' }, r.kind), r.el()))));
   if (res.length > cap.length) main.append(h('p', { class: 'gv-intro' }, `Showing ${cap.length} of ${res.length}. Narrow the search.`));
 }
 
@@ -171,8 +166,8 @@ export function init(el) {
   searchIn = h('input', { class: 'input sm gv-search', placeholder: 'Search vulnerabilities, headers, CWE, terms…', spellcheck: 'false' });
   searchIn.addEventListener('input', debounce(() => { q = searchIn.value.trim(); renderRail(); renderMain(); }, 160));
   const intro = h('div', { class: 'gv-top' },
-    h('div', { class: 'gv-top-title' }, iconEl('book'), h('div', {}, h('b', {}, 'Guide'), h('span', { class: 'gv-top-sub' }, 'What each web vulnerability is, how to spot it, how to exploit it — and the tool for it'))),
-    h('div', { class: 'spacer' }), searchIn);
+    searchIn,
+    h('span', { class: 'gv-top-sub' }, `${VULNS.length} vulnerabilities, ${HEADERS.length} headers, ${CATALOG.length} CWE definitions and ${GLOSSARY.length} terms`));
   railEl = h('div', { class: 'gv-rail' });
   main = h('div', { class: 'gv-main' });
   root.append(h('div', { class: 'gv-page' }, intro, h('div', { class: 'gv-body' }, railEl, main)));

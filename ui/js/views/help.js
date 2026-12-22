@@ -55,8 +55,8 @@ function select(id) {
   bodyEl.textContent = '';
   if (id === '__keys') {
     bodyEl.append(h('div', { class: 'hp-article' }, h('div', { class: 'hp-a-head' }, h('div', { class: 'hp-a-title' }, 'Keyboard shortcuts')),
-      h('div', { class: 'hp-h' }, 'Everywhere'), keyTable(GLOBAL_KEYS),
-      ...Object.entries(PAGES).filter(([, p]) => p.keys?.length).flatMap(([pid, p]) => [h('div', { class: 'hp-h' }, titleOf(pid)), keyTable(p.keys)])));
+      h('div', { class: 'hp-secs' }, [['Everywhere', GLOBAL_KEYS], ...Object.entries(PAGES).filter(([, p]) => p.keys?.length).map(([pid, p]) => [titleOf(pid), p.keys])]
+        .map(([t, keys]) => h('section', { class: 'hp-sec' }, h('div', { class: 'hp-h' }, t), keyTable(keys))))));
     return;
   }
   bodyEl.append(article(id));

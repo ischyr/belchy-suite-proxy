@@ -31,6 +31,7 @@ mod upstream;
 mod urlx;
 mod ratelimit;
 mod cache;
+mod jobs;
 mod runctl;
 mod minimize;
 mod snapshot;
@@ -306,6 +307,12 @@ fn main() {
             commands::cache_poison_run,
             commands::cache_decept_run,
             commands::run_cancel,
+            commands::jobs_list,
+            commands::job_stop,
+            commands::job_pause,
+            commands::jobs_pause_all,
+            commands::jobs_stop_all,
+            commands::jobs_dismiss,
             commands::minimize_run,
             commands::snapshot_capture,
             commands::snapshot_list,

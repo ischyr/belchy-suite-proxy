@@ -543,7 +543,19 @@ impl Intruder {
         let cfg = Arc::new(cfg);
         let cap = Arc::new(crate::captcha::RunCaptcha::new(format!("Intruder #{id}")));
 
+        let kind = if cfg.fuzz.is_some() { "fuzzer" } else { "intruder" };
+        let job = crate::jobs::begin(crate::jobs::Start {
+            kind,
+            id: id.to_string(),
+            title: format!("{} #{id} · {}", if cfg.fuzz.is_some() { "Fuzzer" } else { "Intruder" }, attack_label(&cfg.attack)),
+            target: cfg.target.origin(),
+            view: kind,
+            total: total as u64,
+            ..Default::default()
+        });
+
         for _ in 0..workers {
+            let hold = job.handle();
             let (plan, attack, next, tx, cfg, cap) = (plan.clone(), attack.clone(), next.clone(), tx.clone(), cfg.clone(), cap.clone());
             let (baseline, custom_re, oob) = (baseline.clone(), custom_re.clone(), oob.clone());
             tauri::async_runtime::spawn(async move {
@@ -561,6 +573,7 @@ impl Intruder {
                 // session handling state (cookie jar + variables) shared with the macro runs
                 let mut session = crate::macros::Session::default();
                 loop {
+                    hold.gate(|| attack.cancel.load(Ordering::SeqCst)).await;
                     if attack.cancel.load(Ordering::SeqCst) {
                         break;
                     }
@@ -594,7 +607,7 @@ impl Intruder {
                         let due = (i == 0 && hook.before_first) || (hook.every > 0 && i > 0 && i % hook.every == 0);
                         if due {
                             let mut statuses: Vec<String> = Vec::new();
-                            let r = crate::macros::run_flow(&hook.def, timeout, &mut session, &attack.cancel, |row, _| {
+                            let r = crate::macros::run_flow(&hook.def, timeout, &mut session, &attack.cancel, Some(&hold), |row, _| {
                                 statuses.push(row.status.map_or_else(|| "ERR".to_string(), |s| s.to_string()));
                             })
                             .await;
@@ -730,6 +743,8 @@ impl Intruder {
         tauri::async_runtime::spawn(async move {
             let mut done = 0usize;
             let mut emitted = 0usize;
+            let mut found = 0usize;
+            let jh = job.handle();
             let mut buf: Vec<ResultRow> = Vec::new();
             let mut tick = tokio::time::interval(Duration::from_millis(150));
             loop {
@@ -739,12 +754,16 @@ impl Intruder {
                             done += 1;
                             rec.done.store(done, Ordering::Relaxed);
                             if let Some(row) = msg {
+                                found += row.finding.is_some() as usize;
                                 rec.rows.lock().push(row.clone());
                                 buf.push(row);
                             }
                         }
                         None => {
                             rec.finished.store(true, Ordering::SeqCst);
+                            jh.progress(done, total);
+                            jh.found(found);
+                            job.end(done < total && rec.cancel.load(Ordering::SeqCst), None);
                             let _ = app.emit("intruder:progress", Progress { id, rows: std::mem::take(&mut buf), done, total, finished: true });
                             break;
                         }
@@ -753,6 +772,8 @@ impl Intruder {
                         // also report progress when nothing was kept (findings-only runs)
                         if !buf.is_empty() || done != emitted {
                             emitted = done;
+                            jh.progress(done, total);
+                            jh.found(found);
                             let _ = app.emit("intruder:progress", Progress { id, rows: std::mem::take(&mut buf), done, total, finished: false });
                         }
                     }

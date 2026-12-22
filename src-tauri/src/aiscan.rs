@@ -696,7 +696,22 @@ pub fn spawn(eng: Arc<Engine>) {
                 g.stop = Some(tx);
             }
             let epoch = eng.ai_scan.epoch.load(Ordering::SeqCst);
+            let item = eng.ai_scan.get(id);
+            let job = crate::jobs::begin(crate::jobs::Start {
+                kind: "aiscan",
+                id: id.to_string(),
+                title: format!("AI scan #{id}"),
+                target: item.map(|i| format!("{} {}", i.method, i.url)).unwrap_or_default(),
+                view: "aiscan",
+                unit: "tests",
+                ..Default::default()
+            });
+            job.handle().label("planning the tests");
             let res = process(&eng, id, rx.clone(), epoch).await;
+            {
+                let stopped = *rx.borrow() || eng.ai_scan.epoch.load(Ordering::SeqCst) != epoch;
+                job.end(stopped, if stopped { None } else { res.as_ref().err().cloned() });
+            }
             if eng.ai_scan.epoch.load(Ordering::SeqCst) != epoch {
                 continue; // project switched: `load` already reset the state
             }
@@ -825,7 +840,10 @@ async fn process(eng: &Arc<Engine>, id: u64, mut rx: watch::Receiver<bool>, epoc
     // ---- test: each planned test as an Autopilot run, two at a time
     let mut next = 0usize;
     let mut active: Vec<(usize, u64)> = Vec::new();
+    let job = crate::jobs::handle("aiscan", id);
+    job.label("");
     loop {
+        job.gate(|| *rx.borrow() || eng.ai_scan.epoch.load(Ordering::SeqCst) != epoch).await;
         if *rx.borrow() || eng.ai_scan.epoch.load(Ordering::SeqCst) != epoch {
             for (_, rid) in &active {
                 eng.autopilot.stop(*rid);
@@ -838,6 +856,7 @@ async fn process(eng: &Arc<Engine>, id: u64, mut rx: watch::Receiver<bool>, epoc
             return Ok(());
         }
         collect(eng, id, &mut active, false);
+        job.progress(next - active.len(), n_tests);
         while active.len() < PARALLEL && next < n_tests && eng.autopilot.running() < crate::autopilot::MAX_RUNNING {
             let Some(t) = eng.ai_scan.get(id).and_then(|i| i.tests.get(next).cloned()) else { break };
             let spec = crate::autopilot::StartSpec {

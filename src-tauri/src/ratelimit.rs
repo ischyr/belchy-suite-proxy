@@ -339,6 +339,12 @@ impl RateLimiter {
             items.push(item);
         }
         drop(items);
+        let h = crate::jobs::handle("ratelimit", id);
+        h.progress(idx + 1, total.max(idx + 1));
+        h.label(match row.phase.as_str() {
+            "bypass" | "control" => "trying bypasses",
+            _ => "looking for the limit",
+        });
         let _ = app.emit("ratelimit:row", RlEvent { id, total, row: Some(row), summary: None, done: false });
         idx
     }
@@ -359,6 +365,16 @@ impl RateLimiter {
         let timeout = eng.timeout();
         let n = cfg.requests.clamp(1, MAX_REQUESTS) as usize;
         let conc = cfg.concurrency.clamp(1, 100) as usize;
+        let job = crate::jobs::begin(crate::jobs::Start {
+            kind: "ratelimit",
+            id: id.to_string(),
+            title: "Rate-limit test".into(),
+            target: target.origin(),
+            view: "ratelimit",
+            total: n as u64,
+            no_pause: Some("A pause would change the rate being measured"),
+            ..Default::default()
+        });
         let mut sum = RlSummary { sensitive: is_sensitive(&request), ..Default::default() };
         let started = Instant::now();
 
@@ -569,7 +585,11 @@ impl RateLimiter {
 
         // ---- verdict + issues
         let what = if sum.sensitive { "a sensitive endpoint (login / OTP / reset / coupon-style)" } else { "this endpoint" };
-        if !sum.limited {
+        if !sum.limited && sum.stopped {
+            // too few requests to conclude anything
+            sum.severity = "info".into();
+            sum.verdict = format!("Stopped after {} of {n} requests. No limit triggered up to then, which proves nothing yet: run the test to the end.", sum.sent);
+        } else if !sum.limited {
             sum.severity = if sum.sensitive { "medium".into() } else { "info".into() };
             sum.verdict = format!(
                 "No rate limiting observed: {} requests in {:.1} s (~{} req/s) all went through on {what}.{}",
@@ -607,6 +627,8 @@ impl RateLimiter {
             }
             let _ = first_limited_idx;
         }
+        job.handle().found(((!sum.limited && !sum.stopped) || bypass_works.is_some()) as usize);
+        job.end(sum.stopped, None);
         if self.live(id) || sum.stopped {
             let _ = app.emit("ratelimit:row", RlEvent { id, total: n, row: None, summary: Some(sum), done: true });
         }

@@ -33,17 +33,21 @@ export function article(id, { onNavigate, compact = false } = {}) {
     h('span', { class: 'hp-a-group' }, (page || topic).group),
     page?.edition ? h('span', { class: 'hp-a-ed', title: `Part of Belchy ${page.edition}` }, page.edition) : null));
   out.append(h('p', { class: 'hp-summary' }, (page || topic).summary));
+  // sections sit side by side when there is room (Help page), one below the other in the side pane
+  const secs = h('div', { class: 'hp-secs' });
+  const add = (...parts) => secs.append(h('section', { class: 'hp-sec' }, ...parts));
   if (page) {
-    if (page.steps?.length) out.append(h('div', { class: 'hp-h' }, 'Typical workflow'), h('ol', { class: 'hp-steps' }, page.steps.map((s) => h('li', {}, s))));
-    if (page.tips?.length) out.append(h('div', { class: 'hp-h' }, 'Tips'), h('ul', { class: 'hp-tips' }, page.tips.map((s) => h('li', {}, s))));
-    if (page.keys?.length) out.append(h('div', { class: 'hp-h' }, 'Keyboard shortcuts'), keyTable(page.keys));
+    if (page.steps?.length) add(h('div', { class: 'hp-h' }, 'Typical workflow'), h('ol', { class: 'hp-steps' }, page.steps.map((s) => h('li', {}, s))));
+    if (page.tips?.length) add(h('div', { class: 'hp-h' }, 'Tips'), h('ul', { class: 'hp-tips' }, page.tips.map((s) => h('li', {}, s))));
+    if (page.keys?.length) add(h('div', { class: 'hp-h' }, 'Keyboard shortcuts'), keyTable(page.keys));
   } else {
     for (const sec of topic.sections) {
-      if (sec.h) out.append(h('div', { class: 'hp-h' }, sec.h));
-      if (sec.p) out.append(h('p', { class: 'hp-p' }, sec.p));
-      if (sec.steps) out.append(h('ol', { class: 'hp-steps' }, sec.steps.map((s) => h('li', {}, s))));
+      add(sec.h ? h('div', { class: 'hp-h' }, sec.h) : null,
+        sec.p ? h('p', { class: 'hp-p' }, sec.p) : null,
+        sec.steps ? h('ol', { class: 'hp-steps' }, sec.steps.map((s) => h('li', {}, s))) : null);
     }
   }
+  if (secs.childElementCount) out.append(secs);
   const related = (page || topic).related || [];
   if (related.length) {
     out.append(h('div', { class: 'hp-h' }, 'Related'), h('div', { class: 'hp-related' }, related.filter((r) => PAGES[r]).map((r) => h('button', { class: 'chip-toggle sm', onclick: () => go(r) }, titleOf(r)))));

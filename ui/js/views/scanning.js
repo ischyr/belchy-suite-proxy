@@ -10,7 +10,7 @@ import { iconEl } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
 import { invoke, listen } from '../api.js';
-import { state } from '../store.js';
+import { state, on } from '../store.js';
 import { saveSettings, sendRequestToRepeater, saveText } from '../actions.js';
 import { viewerMenu } from '../menus.js';
 
@@ -571,6 +571,8 @@ export function init(root) {
   setTool(store('scanning-tool', 'estate'));
   showForm();
   loadRuns();
+  // from the Jobs list
+  on('scanning:open', ({ kind, id }) => { setTool(kind); if (kind === 'urlx') urlx.open(id); else openRun(id); });
 
   // live updates
   listen('estate:progress', (s) => {

@@ -279,7 +279,7 @@ export function init(root) {
   const steps = h('div', { class: 'card ap-steps' }, h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Steps'), h('div', { class: 'spacer' })), table.el);
   const detail = h('div', { class: 'card ap-detail' }, h('div', { class: 'card-head' }, stepMeta), split([reqPane.el, respPane.el], { dir: 'h', key: 'ap-msg' }));
   mainEl = h('div', { class: 'ap-main' }, h('div', { class: 'card ap-runcard' }, headEl, verdictEl), split([steps, detail], { dir: 'v', key: 'ap-v', initial: 0.5 }));
-  emptyEl = h('div', { class: 'ap-empty' },
+  emptyEl = h('div', { class: 'card ap-empty' },
     h('div', {}, 'Right-click a request in History, Repeater or any request editor › ', h('b', {}, 'Autopilot a parameter…'), '. The agent works that one parameter within a request budget and ends with a proven finding or what it tried.'));
   root.append(h('div', { class: 'ap-page' }, split([left, h('div', { class: 'ap-right' }, emptyEl, mainEl)], { dir: 'h', key: 'ap-h', initial: 0.22 })));
   renderRun();

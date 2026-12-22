@@ -1,5 +1,7 @@
 // Virtualized table: only visible rows are in the DOM, so 100k+ rows stay smooth.
 // Right-click the header to show / hide columns (remembered per table).
+// Columns always use the whole pane: text columns share the free width and give some back before a
+// scrollbar appears. A column the user drags keeps its width; double-click its edge to undo that.
 import { h, esc, contextMenu } from './util.js';
 
 function loadJson(key) {
@@ -9,6 +11,9 @@ function loadJson(key) {
     return {};
   }
 }
+
+// a column at least this wide holds text, so it may stretch / shrink with the pane
+const FLEX_MIN = 140;
 
 export class VTable {
   constructor({ columns, rowHeight = 26, onSelect = null, onContext = null, onActivate = null, rowClass = null, sort = null, empty = 'No items', storeKey = null }) {
@@ -38,12 +43,14 @@ export class VTable {
       this.head.scrollLeft = this.body.scrollLeft;
       this.schedule();
     });
-    new ResizeObserver(() => {
-      // a `fill` column absorbs whatever width the other columns leave free
-      const before = this.fillExtra;
-      this.computeFill();
-      if (this.fillExtra !== before) this.applyWidths();
-      else this.schedule();
+    // the width comes from the observer, so fitting the columns never forces a layout
+    this.bodyW = 0;
+    new ResizeObserver((entries) => {
+      const w = Math.floor(entries[entries.length - 1].contentRect.width);
+      if (w && w !== this.bodyW) {
+        this.bodyW = w;
+        this.applyWidths();
+      } else this.schedule();
     }).observe(this.body);
 
     const rowOf = (e) => {
@@ -89,13 +96,14 @@ export class VTable {
   mergeColumns(columns) {
     const widths = this.storeKey ? loadJson('belchy.cols.' + this.storeKey) : {};
     const vis = this.storeKey ? loadJson('belchy.colvis.' + this.storeKey) : {};
-    return columns.map((c) => ({ ...c, width: widths[c.key] || c.width || 100, hidden: c.key in vis ? !vis[c.key] : !!c.hidden }));
+    const fixed = this.storeKey ? loadJson('belchy.colfix.' + this.storeKey) : {};
+    return columns.map((c) => ({ ...c, base: c.width || 100, width: widths[c.key] || c.width || 100, fixed: !!fixed[c.key], hidden: c.key in vis ? !vis[c.key] : !!c.hidden }));
   }
 
   /** Replaces the column set (e.g. dynamic Grep columns), keeping sizes and visibility. */
   setColumns(columns) {
     const prev = new Map(this.columns.map((c) => [c.key, c]));
-    this.columns = this.mergeColumns(columns).map((c) => (prev.has(c.key) ? { ...c, width: prev.get(c.key).width, hidden: prev.get(c.key).hidden } : c));
+    this.columns = this.mergeColumns(columns).map((c) => (prev.has(c.key) ? { ...c, width: prev.get(c.key).width, fixed: prev.get(c.key).fixed, hidden: prev.get(c.key).hidden } : c));
     this.buildHead();
     this.refresh();
   }
@@ -124,21 +132,37 @@ export class VTable {
         this.buildHead();
         this.refresh();
       });
-      const grip = h('div', { class: 'vt-resize' });
+      const grip = h('div', { class: 'vt-resize', title: 'Drag to resize · double-click for automatic width' });
+      grip.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        c.width = c.base;
+        c.fixed = false;
+        this.applyWidths();
+        this.saveWidths();
+      });
       grip.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
         const startX = e.clientX;
         const startW = this.w(c);
         document.body.classList.add('resizing-h');
+        let moved = false;
         const move = (ev) => {
-          c.width = Math.max(36, startW + ev.clientX - startX);
+          if (!moved && Math.abs(ev.clientX - startX) < 2) return;
+          moved = true;
+          // the other columns hold still during the drag, so the edge stays under the pointer
+          this.dragging = true;
+          c.width = c.fit = Math.max(36, startW + ev.clientX - startX);
           this.applyWidths();
         };
         const up = () => {
           document.body.classList.remove('resizing-h');
           removeEventListener('mousemove', move);
           removeEventListener('mouseup', up);
+          this.dragging = false;
+          if (!moved) return;
+          c.fixed = true;
+          this.applyWidths();
           this.saveWidths();
         };
         addEventListener('mousemove', move);
@@ -155,26 +179,46 @@ export class VTable {
     const o = loadJson('belchy.cols.' + this.storeKey);
     for (const c of this.columns) o[c.key] = c.width;
     localStorage.setItem('belchy.cols.' + this.storeKey, JSON.stringify(o));
+    const f = loadJson('belchy.colfix.' + this.storeKey);
+    for (const c of this.columns) f[c.key] = !!c.fixed;
+    localStorage.setItem('belchy.colfix.' + this.storeKey, JSON.stringify(f));
   }
 
-  /** Effective width: a `fill` column also gets the free space computed by computeFill(). */
+  /** Effective width on screen (computed by fitColumns). */
   w(c) {
-    return c.width + (c === this.fillCol ? this.fillExtra || 0 : 0);
+    return c.fit ?? c.width;
   }
 
-  computeFill() {
+  /** Fits the visible columns to the pane: spare width goes to the text columns (or to the one
+   *  marked `fill`), and they shrink to about half before the table scrolls sideways. */
+  fitColumns() {
+    if (this.dragging) return;
     const cols = this.visible();
-    this.fillCol = cols.find((c) => c.fill) || null;
-    if (!this.fillCol) {
-      this.fillExtra = 0;
-      return;
-    }
-    const total = cols.reduce((a, c) => a + c.width, 0);
-    this.fillExtra = Math.max(0, Math.floor((this.body.clientWidth || 0) - total));
+    for (const c of cols) c.fit = c.width;
+    if (!this.bodyW || !cols.length) return;
+    let spare = this.bodyW - cols.reduce((a, c) => a + c.width, 0);
+    const free = cols.filter((c) => !c.fixed);
+    let flex = free.filter((c) => c.fill || (c.width >= FLEX_MIN && c.align !== 'right'));
+    if (spare > 0) {
+      const fill = free.find((c) => c.fill);
+      if (fill) flex = [fill];
+      else if (!flex.length && free.length) flex = [free.reduce((a, c) => (c.width > a.width ? c : a))];
+      const sum = flex.reduce((a, c) => a + c.width, 0);
+      for (const c of flex) c.fit = c.width + Math.floor((spare * c.width) / sum);
+    } else if (spare < 0) {
+      const give = (c) => Math.max(0, c.width - Math.max(90, Math.round(c.width * 0.5)));
+      const sum = flex.reduce((a, c) => a + give(c), 0);
+      if (sum <= 0) return;
+      const need = Math.min(-spare, sum);
+      for (const c of flex) c.fit = c.width - Math.floor((need * give(c)) / sum);
+      if (need < -spare) return; // still too wide: scroll
+    } else return;
+    // rounding leftovers, so the row ends exactly at the edge
+    if (flex.length) flex[flex.length - 1].fit += this.bodyW - cols.reduce((a, c) => a + c.fit, 0);
   }
 
   applyWidths() {
-    this.computeFill();
+    this.fitColumns();
     const cols = this.visible();
     const total = cols.reduce((a, c) => a + this.w(c), 0);
     for (const c of cols) if (c._cell) c._cell.style.width = this.w(c) + 'px';

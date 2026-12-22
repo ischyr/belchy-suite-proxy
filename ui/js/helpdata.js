@@ -9,9 +9,9 @@ export const GROUPS = ['Getting started', 'Capture', 'Attack', 'Scan', 'Tools', 
 export const PAGES = {
   dashboard: {
     group: 'Capture',
-    summary: 'The engagement at a glance: traffic, findings by severity, attack surface, testing coverage and the tasks running right now.',
+    summary: 'The engagement at a glance: traffic, findings by severity, attack surface, testing coverage and the jobs running right now.',
     steps: ['Open it while you browse to see traffic and findings grow.', 'Click a tile to jump to the tool behind it.', 'Use Live audit (Settings) to have new in-scope requests checked automatically.'],
-    tips: ['Running tasks (scans, attacks, Nuclei) can be followed — and stopped — from here.'],
+    tips: ['Every running scan, attack and probe is under Jobs, with progress, pause and stop. The same list opens from the status bar on any page (Alt+J).'],
     related: ['checks', 'coverage', 'history'],
   },
   assistant: {
@@ -380,7 +380,7 @@ export const PAGES = {
   settings: {
     group: 'Setup',
     summary: 'The proxy listener, CA certificate, appearance, licence, match & replace, upstream proxies, client certificates / USB tokens, invisible proxying, impersonation, throttling and more.',
-    steps: ['Install the CA certificate so HTTPS can be intercepted.', 'Set the listener address and port (0.0.0.0 to accept phones and other devices).', 'Configure what your engagement needs: upstream proxy, client certificates, invisible proxying.', 'Save that setup as a proxy profile (Proxy profiles › Save current as profile) and switch between clients from the profile chip in the top bar or the tray icon.', 'Notifications & tray: pick which finished runs and findings pop up as Windows notifications; the tray icon shows the proxy state and a click pauses / resumes intercept.'],
+    steps: ['Looking for one switch? Press Ctrl+F and type a word (“captcha”, “port”, “smartcard”), then Enter to jump to it.', 'Install the CA certificate so HTTPS can be intercepted.', 'Set the listener address and port (0.0.0.0 to accept phones and other devices).', 'Configure what your engagement needs: upstream proxy, client certificates, invisible proxying.', 'Save that setup as a proxy profile (Proxy profiles › Save current as profile) and switch between clients from the profile chip in the top bar or the tray icon.', 'Notifications & tray: pick which finished runs and findings pop up as Windows notifications; the tray icon shows the proxy state and a click pauses / resumes intercept.'],
     related: ['scope', 'intercept'],
   },
   help: {
@@ -455,6 +455,28 @@ export const TOPICS = [
       { h: 'Opening', steps: ['Requests open in History (filters that would hide one are cleared, with a note).', 'Issues open in Issues, Repeater tabs switch to the tab, Sitemap folders expand the tree to the folder.', 'A closed Repeater tab is kept with its last request: Enter reopens it.', 'Deleted requests and issues stay greyed out until you forget them — Shift+Del or the × on the row; Clear empties the list (with Undo).'] },
     ],
     related: ['command-palette', 'history', 'repeater'],
+  },
+  {
+    id: 'sidebar', group: 'Getting started', title: 'Your own sidebar',
+    summary: 'Choose which pages the sidebar shows and in what order, star the ones you use most, and switch between sets such as “Web app” or “API test”.',
+    sections: [
+      { steps: ['Click the name at the top of the sidebar to switch sets: Everything, Web app, API test, Recon, Access control, and your own.', 'Drag a page up or down, also into another group. Right-click it to star it, move it or hide it.', '“Customize sidebar…” shows all pages at once: tick what the set shows, drag to arrange, add or rename sets.'] },
+      { h: 'Stars', p: 'Starred pages are on top in every set.' },
+      { h: 'Hidden pages', p: 'A page that a set hides still works. It is under “More” at the bottom of the sidebar, in Ctrl+K, and wherever Belchy links to it. While it is open it shows under “Open now”. A red dot on “More” means a hidden page wants your attention, for example a held request.' },
+      { h: 'Good to know', steps: ['“Reset” brings a built-in set back to how it came.', '“Large icons” in the same menu switches to big icons with the label below.', 'Scope, Help, Guide and Settings are always at the bottom.', 'The arrangement belongs to this computer, not to the project. Alt+1…0 keep opening the same pages.'] },
+    ],
+    related: ['command-palette', 'recently-viewed'],
+  },
+  {
+    id: 'jobs', group: 'Getting started', title: 'Jobs: everything that is running',
+    summary: 'One list of every attack, scan, probe, crawl and AI run, whichever page started it, with progress, pause and stop.',
+    sections: [
+      { steps: ['Click Jobs in the status bar, or press Alt+J, on any page. The Dashboard shows the same list.', 'Each row shows what is running, against which host, how far it is, its speed and the time left.', 'Use the buttons on a row to open its page, pause it or stop it. Pause all, Stop all and Clear finished are at the top.'] },
+      { h: 'Pause', p: 'Requests already sent finish; no new one goes out until you resume. The run keeps its place and its results. The rate-limit tester can’t be paused, because a pause would change the rate it measures.' },
+      { h: 'Stop', p: 'The same as Stop on the tool’s own page: results so far stay there. Stop all also empties the AI scan and live-audit queues and turns live audit off, so that it doesn’t start new scans.' },
+      { p: 'Finished runs stay listed until you clear them, or open another project.' },
+    ],
+    related: ['dashboard', 'intruder', 'checks', 'aiscan'],
   },
   {
     id: 'history-filter', group: 'Getting started', title: 'History filter language and saved views',
@@ -574,6 +596,8 @@ export const TOPICS = [
 export const GLOBAL_KEYS = [
   ['Ctrl+K', 'Command palette: jump to any page, request, issue or action (also Ctrl+Shift+P)'],
   ['Ctrl+E', 'Recently viewed: jump back to the requests, issues, Repeater tabs and Sitemap folders you looked at'],
+  ['Alt+J', 'Jobs: everything that is running, with pause and stop'],
+  ['Ctrl+F (Settings)', 'Search the settings'],
   ['F1', 'Help for the current page'],
   ['Shift+F1', 'Open the Help page'],
   ['Alt+1…0', 'Switch tool: 1 History, 2 Sitemap, 3 Intercept, 4 Repeater, 5 Intruder, 6 Fuzzer, 7 Macros, 8 Checks, 9 Access Control, 0 Decoder'],

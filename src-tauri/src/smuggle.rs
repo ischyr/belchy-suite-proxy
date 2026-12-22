@@ -215,13 +215,16 @@ fn row(app: &AppHandle, id: u64, rows: &mut Vec<ProbeRow>, r: ProbeRow) {
 /// Runs the full probe set against `target`, using `base_request` only for the request line + Host.
 /// Emits each probe as a `smuggle:row` event and returns the finished report.
 pub async fn run(eng: &Engine, target: &Target, base_request: &[u8], id: u64, opts: SmuggleOpts) -> SmuggleReport {
-    let report = run_inner(eng, target, base_request, id, &opts).await;
+    let job = crate::jobs::begin(crate::jobs::Start { kind: "smuggle", id: id.to_string(), title: "Request smuggling".into(), target: target.origin(), view: "smuggle", unit: "probes", ..Default::default() });
+    let report = run_inner(eng, target, base_request, id, &opts, &job.handle()).await;
+    job.handle().found(report.issues as usize);
+    job.end(report.stopped, None);
     crate::runctl::finish(id);
     let _ = eng.app.emit("smuggle:done", (id, &report));
     report
 }
 
-async fn run_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, opts: &SmuggleOpts) -> SmuggleReport {
+async fn run_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, opts: &SmuggleOpts, job: &crate::jobs::Handle) -> SmuggleReport {
     let app = &eng.app;
     let rt = opts.read_timeout();
     let stop = || crate::runctl::cancelled(id);
@@ -253,12 +256,16 @@ async fn run_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, 
     report.threshold_ms = threshold;
 
     // --- CL.TE and TE.CL across the TE obfuscations ---
+    let per_family = te_obfuscations(opts.extended.unwrap_or(false)).len();
     for (fam, test_fn, ctl_fn) in [
         ("CL.TE", cl_te_test as fn(&str, &str, &str) -> Vec<u8>, cl_te_control as fn(&str, &str, &str) -> Vec<u8>),
         ("TE.CL", te_cl_test as fn(&str, &str, &str) -> Vec<u8>, te_cl_control as fn(&str, &str, &str) -> Vec<u8>),
     ] {
         let mut found: Option<FamilyVerdict> = None;
-        for (label, te) in te_obfuscations(opts.extended.unwrap_or(false)) {
+        for (k, (label, te)) in te_obfuscations(opts.extended.unwrap_or(false)).into_iter().enumerate() {
+            job.progress(if fam == "CL.TE" { k } else { per_family + k }, per_family * 2 + 1);
+            job.label(&format!("{fam} · {label}"));
+            job.gate(stop).await;
             if stop() {
                 break;
             }
@@ -289,6 +296,9 @@ async fn run_inner(eng: &Engine, target: &Target, base_request: &[u8], id: u64, 
     }
 
     // --- CL.CL (duplicate Content-Length) ---
+    job.progress(per_family * 2, per_family * 2 + 1);
+    job.label("CL.CL");
+    job.gate(stop).await;
     if stop() {
         report.verdicts.push(stopped_verdict("CL.CL"));
     } else {

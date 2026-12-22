@@ -307,7 +307,7 @@ export function estimate(counts, sizes, values = 'canary') {
 export async function mine({
   request, candidates, send,
   batch = {}, values = 'canary', concurrency = 3, delay = 0, cacheBuster = true,
-  emit = () => {}, stopped = () => false,
+  emit = () => {}, stopped = () => false, gate = null,
 }) {
   const sizes = { query: 64, form: 64, json: 64, header: 24, cookie: 32, ...batch };
   const tag = rnd(3, LETTERS);
@@ -323,6 +323,7 @@ export async function mine({
   const fire = async (kind, guesses, purpose) => {
     if (stopped()) throw new Stop();
     if (delay) await new Promise((r) => setTimeout(r, delay));
+    if (gate) await gate(); // paused from the Jobs list
     if (stopped()) throw new Stop();
     const cb = cbName ? { name: cbName, value: rnd(8) } : null;
     const { text, frags } = applyGuesses(request, kind || 'query', kind ? guesses : [], cb);

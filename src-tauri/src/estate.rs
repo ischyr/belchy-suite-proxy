@@ -1228,7 +1228,12 @@ impl Estate {
         let eng = eng.clone();
         let ports = plan.ports.clone();
         tauri::async_runtime::spawn(async move {
-            let err = me.go(&eng, &data, set, ports, cfg, cancel.clone()).await.err();
+            let job = {
+                let s = data.lock().summary.clone();
+                crate::jobs::begin(crate::jobs::Start { kind: "estate", id: s.id, title: "Web discovery".into(), target: s.name, view: "scanning", total: s.probes, unit: "probes", ..Default::default() })
+            };
+            let err = me.go(&eng, &data, set, ports, cfg, cancel.clone(), job.handle()).await.err();
+            job.end(cancel.load(Ordering::SeqCst), err.clone());
             me.cancels.lock().remove(&data.lock().summary.id);
             {
                 let mut d = data.lock();
@@ -1248,7 +1253,7 @@ impl Estate {
         Ok(id)
     }
 
-    async fn go(&self, eng: &Arc<Engine>, data: &Arc<Mutex<RunData>>, set: TargetSet, ports: Vec<u16>, cfg: EstateConfig, cancel: Arc<AtomicBool>) -> Result<(), String> {
+    async fn go(&self, eng: &Arc<Engine>, data: &Arc<Mutex<RunData>>, set: TargetSet, ports: Vec<u16>, cfg: EstateConfig, cancel: Arc<AtomicBool>, job: crate::jobs::Handle) -> Result<(), String> {
         let id = data.lock().summary.id.clone();
         let dir = dir_of(&eng.data_dir, &id);
         std::fs::create_dir_all(dir.join("resp")).map_err(|e| e.to_string())?;
@@ -1316,6 +1321,7 @@ impl Estate {
             let done = done.clone();
             let open = open.clone();
             let cancel = cancel.clone();
+            let job = job.clone();
             tokio::spawn(async move {
                 let mut n = 0u32;
                 loop {
@@ -1328,6 +1334,8 @@ impl Estate {
                         d.summary.products = product_counts(&d.services);
                         d.summary.clone()
                     };
+                    job.progress(s.done as usize, s.probes as usize);
+                    job.found(s.services);
                     let _ = eng.app.emit("estate:progress", &s);
                     n += 1;
                     if n % 10 == 0 {
@@ -1356,6 +1364,7 @@ impl Estate {
                     if list.len() >= 4096 {
                         // spawn in slices so a /12 never builds a million-item list
                         for (ip, host) in list.drain(..) {
+                            job.gate(|| cancel.load(Ordering::SeqCst)).await;
                             if cancel.load(Ordering::SeqCst) {
                                 break 'sweep;
                             }
@@ -1366,7 +1375,9 @@ impl Estate {
             }
             list.extend(set.v6.iter().map(|v| (IpAddr::V6(*v), String::new())));
             list.extend(named.iter().cloned());
+            job.label(&format!("port {port}"));
             for (ip, host) in list {
+                job.gate(|| cancel.load(Ordering::SeqCst)).await;
                 if cancel.load(Ordering::SeqCst) {
                     break 'sweep;
                 }
@@ -1400,7 +1411,9 @@ impl Estate {
                 out
             };
             let mut hs = Vec::new();
+            job.label("names from certificates");
             for (ip, name, port) in probes {
+                job.gate(|| cancel.load(Ordering::SeqCst)).await;
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
@@ -1441,6 +1454,7 @@ impl Estate {
                 d.summary.shots_total = queue.len();
             }
             let _ = eng.app.emit("estate:progress", &data.lock().summary);
+            job.label("screenshots");
             let profile = dir.join("browser-profile");
             let sem = Arc::new(Semaphore::new(3));
             let mut hs = Vec::new();
@@ -1455,8 +1469,10 @@ impl Estate {
                 let data = data.clone();
                 let eng = eng.clone();
                 let cancel = cancel.clone();
+                let job = job.clone();
                 hs.push(tokio::spawn(async move {
                     let _permit = sem.acquire_owned().await;
+                    job.gate(|| cancel.load(Ordering::SeqCst)).await;
                     if cancel.load(Ordering::SeqCst) {
                         return;
                     }

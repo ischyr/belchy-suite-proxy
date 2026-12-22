@@ -392,6 +392,7 @@ pub async fn run_flow(
     timeout: Duration,
     session: &mut Session,
     cancel: &AtomicBool,
+    job: Option<&crate::jobs::Handle>,
     mut on_row: impl FnMut(StepRow, Exchange),
 ) -> Result<usize, String> {
     def.validate()?;
@@ -410,6 +411,9 @@ pub async fn run_flow(
         for (si, step) in def.steps.iter().enumerate() {
             for iter in 1..=step.repeat {
                 for rid in &step.requests {
+                    if let Some(j) = job {
+                        j.gate(|| cancel.load(Ordering::SeqCst)).await;
+                    }
                     if cancel.load(Ordering::SeqCst) {
                         return Err("Stopped".into());
                     }
@@ -612,10 +616,21 @@ impl Macros {
             let mut session = Session::default();
             let mut buf: Vec<StepRow> = Vec::new();
             let mut last_emit = Instant::now();
-            let result = run_flow(&def, timeout, &mut session, &run.cancel, |row, ex| {
+            let job = crate::jobs::begin(crate::jobs::Start {
+                kind: "macro",
+                id: id.to_string(),
+                title: format!("Macro “{}”", def.name),
+                target: def.requests.first().map(|r| r.target.origin()).unwrap_or_default(),
+                view: "macros",
+                total: total as u64,
+                ..Default::default()
+            });
+            let jh = job.handle();
+            let result = run_flow(&def, timeout, &mut session, &run.cancel, Some(&jh), |row, ex| {
                 run.rows.lock().push(row.clone());
                 run.data.lock().push(Arc::new(ex));
                 buf.push(row);
+                jh.progress(run.rows.lock().len(), total as usize);
                 if last_emit.elapsed() >= Duration::from_millis(120) {
                     last_emit = Instant::now();
                     let done = run.rows.lock().len();
@@ -624,6 +639,8 @@ impl Macros {
             })
             .await;
             run.finished.store(true, Ordering::SeqCst);
+            let stopped = result.is_err() && run.cancel.load(Ordering::SeqCst);
+            job.end(stopped, if stopped { None } else { result.as_ref().err().cloned() });
             let done = run.rows.lock().len();
             let _ = app.emit(
                 "macro:progress",

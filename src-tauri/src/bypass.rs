@@ -91,6 +91,15 @@ impl Bypasser {
     /// Runs every variant, storing + emitting each as it completes (so the UI shows them
     /// flowing in, like Intruder). Stops early if a newer run superseded this one.
     pub async fn run_streaming(&self, app: AppHandle, target: Target, request: String, timeout: Duration, run_id: u64) {
+        let total = count(&request);
+        let job = crate::jobs::begin(crate::jobs::Start { kind: "bypass", id: run_id.to_string(), title: "403 bypass".into(), target: target.origin(), view: "bypasser", total: total as u64, ..Default::default() });
+        self.run_inner(&app, target, request, timeout, run_id, &job.handle()).await;
+        // also after a stop: the page (or whoever stopped it from the Jobs list) must see the end
+        let _ = app.emit("bypass:row", BypassEvent { id: run_id, total, row: None, done: true });
+        job.end(self.gen.load(Ordering::SeqCst) != run_id, None);
+    }
+
+    async fn run_inner(&self, app: &AppHandle, target: Target, request: String, timeout: Duration, run_id: u64, job: &crate::jobs::Handle) {
         let (method, target_str, version, headers, body) = split_req(&request);
         let (path, query) = match target_str.split_once('?') {
             Some((p, q)) => (p.to_string(), format!("?{q}")),
@@ -112,12 +121,16 @@ impl Bypasser {
             request: base_raw,
             response: base_resp,
         };
-        if !self.push_emit(&app, run_id, total, base_item) {
+        if !self.push_emit(app, run_id, total, base_item) {
             return;
         }
+        job.progress(1, total);
+        let mut found = 0usize;
 
         let mut idx = 1usize;
         for (technique, text) in vars {
+            job.label(&technique);
+            job.gate(|| self.gen.load(Ordering::SeqCst) != run_id).await;
             if self.gen.load(Ordering::SeqCst) != run_id {
                 return;
             }
@@ -131,12 +144,14 @@ impl Bypasser {
                 }
                 Err(e) => (BypassRow { idx, technique, status: None, length: None, bypassed: false, error: Some(e.to_string()) }, None),
             };
-            if !self.push_emit(&app, run_id, total, BypassItem { row, target: target.clone(), request: raw, response }) {
+            found += row.bypassed as usize;
+            if !self.push_emit(app, run_id, total, BypassItem { row, target: target.clone(), request: raw, response }) {
                 return;
             }
             idx += 1;
+            job.progress(idx, total);
+            job.found(found);
         }
-        let _ = app.emit("bypass:row", BypassEvent { id: run_id, total, row: None, done: true });
     }
 
     pub fn get(&self, idx: usize) -> Option<BypassView> {

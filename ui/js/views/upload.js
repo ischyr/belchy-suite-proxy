@@ -15,6 +15,7 @@ import { on } from '../store.js';
 import { requestEditorMenu, viewerMenu } from '../menus.js';
 import { VTable } from '../vtable.js';
 import { sendRequestToRepeater } from '../actions.js';
+import { startJob } from '../jobs.js';
 import {
   toTemplate, hasMarkers, render, buildProbes, runUploads, FAMILIES, TRICKS, CTYPES, MAGICS, RANK, extOf,
   toB64, fromB64, bytesToLatin1, latin1ToBytes, urlsWith,
@@ -252,19 +253,23 @@ async function start() {
   setStep('results');
   statusEl.textContent = 'Baseline upload…';
   const t0 = Date.now();
+  const job = startJob({ kind: 'upload', title: 'File upload tester', target: originOf(target), view: 'upload', total: probes.length, unit: 'probes', onStop: () => { stopFlag = true; statusEl.textContent = 'Stopping…'; }, stopped: () => stopFlag });
   const res = await runUploads({
     template, sample, probes, send: sendBytes, get: fetchUrl, findIn: opts.findOn && findPane.editor.value.trim() ? findInPage : null,
-    storedAt: (opts.storedAt || '').trim(), concurrency: opts.concurrency, delay: opts.delay, stopped: () => stopFlag,
+    storedAt: (opts.storedAt || '').trim(), concurrency: opts.concurrency, delay: opts.delay, stopped: () => stopFlag, gate: job.gate,
     emit: (ev) => {
       if (ev.type === 'note') addNote(ev.level, ev.text);
       else if (ev.type === 'result') {
         rows.push(ev.row);
+        job.progress(ev.stats.done, ev.stats.total);
+        job.found(rows.filter((r) => RANK[r.verdict.kind] >= 4).length);
         statusEl.textContent = `${ev.stats.done}/${ev.stats.total} probes · ${ev.stats.accepted} accepted · ${ev.stats.found} found · ${ev.stats.sent} requests`;
         scheduleTable();
       }
     },
   });
   if (res.pattern && !storedIn.value.trim()) { storedIn.value = res.pattern; opts.storedAt = res.pattern; persist(); }
+  job.end({ error: res.error });
   running = false;
   scheduleTable(true);
   startBtn.hidden = false;

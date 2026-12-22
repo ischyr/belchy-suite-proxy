@@ -72,6 +72,8 @@ import { initPalette, openPalette } from './palette.js';
 import { initRecent, noteView, openRecent } from './recent.js';
 import { initFloatBar, setFloatBar, floatBarOpen } from './floatctl.js';
 import { initAiGate } from './aigate.js';
+import { initJobs, toggleJobs, stopAll as stopAllJobs, summary as jobSummary } from './jobs.js';
+import { initSidebar, onPage, flashTarget, sidebarActions, customize as customizeSidebar } from './sidebar.js';
 
 // order = tool dock order (first ten also map to Alt+1 … Alt+9, Alt+0)
 // jwt/organizer are appended last so they don't shift the Alt+N shortcuts (keyed on insertion order)
@@ -79,6 +81,7 @@ const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros,
 // tools that only some editions include (license.rs › Feature)
 const VIEW_FEATURE = { nuclei: 'nuclei', assistant: 'assistant', authmatrix: 'auth_matrix', idor: 'auth_matrix', autopilot: 'assistant', aiscan: 'assistant', ask: 'assistant' };
 const locked = new Set();
+// (the Help page lists pages by these titles; handed over below, before any page is built)
 const TITLES = {
   history: ['HTTP History', 'Every request and response that went through the proxy'],
   sitemap: ['Sitemap', 'Hosts and paths discovered so far'],
@@ -129,6 +132,7 @@ const TITLES = {
   params: ['Parameters', 'Every input seen in your traffic, with types, values, endpoints and what makes it interesting'],
   assistant: ['Assistant', 'AI copilot: ask about your traffic, or let it enumerate a target while you watch'],
 };
+setTitles(TITLES);
 let active = null;
 
 function show(name) {
@@ -141,6 +145,7 @@ function show(name) {
   document.getElementById('view-title').textContent = TITLES[name][0];
   document.getElementById('view-sub').textContent = TITLES[name][1];
   save('view', name);
+  onPage(name);
   if (!locked.has(name)) VIEWS[name].show?.();
   noteView(name); // Ctrl+E: coming back to a page counts as looking at what it shows
   // the help pane follows you to the new page
@@ -260,6 +265,9 @@ function paletteActions() {
     { id: 'act:theme', label: dark ? 'Switch to light theme' : 'Switch to dark theme', ic: dark ? 'sun' : 'moon', keywords: 'toggle theme dark light mode appearance', action: toggleTheme },
     { id: 'act:floatbar', label: floatBarOpen() ? 'Close the floating intercept bar' : 'Floating intercept bar', ic: 'intercept', keywords: 'float always on top mini bar overlay full screen browser forward drop held', action: () => setFloatBar() },
     { id: 'act:recent', label: 'Recently viewed…', hint: 'Ctrl+E', ic: 'history', keywords: 'recent jump list back last opened requests issues repeater tabs endpoints mru', action: () => setTimeout(openRecent, 0) },
+    { id: 'act:jobs', label: 'Running jobs', hint: 'Alt+J', ic: 'activity', keywords: 'tasks attacks scans progress pause stop queue running', action: () => setTimeout(toggleJobs, 0) },
+    ...(jobSummary().active ? [{ id: 'act:jobs-stop', label: 'Stop all jobs', ic: 'stop', danger: true, keywords: 'cancel abort attacks scans tasks everything', action: stopAllJobs }] : []),
+    ...sidebarActions(),
     { id: 'act:help', label: 'Help for this page', hint: 'F1', ic: 'help', keywords: 'docs manual', action: () => toggleHelpPane(active || 'history') },
     { id: 'act:switch-project', label: 'Switch project…', ic: 'database', keywords: 'open project mongo temporary', action: switchProject },
     { id: 'act:new-window', label: 'New project window', hint: 'Ctrl+Shift+N', ic: 'plus', keywords: 'window instance', action: newProjectWindow },
@@ -341,6 +349,7 @@ async function init() {
   installChromeGuards(); // no WebView context menu / DevTools
   initThemedSelects(); // every <select> gets the themed dropdown, including ones created later
   hydrateIcons();
+  initSidebar({ titles: TITLES, show });
   initTitlebar();
   renderThemeButton();
   onThemeChange(renderThemeButton);
@@ -477,7 +486,6 @@ async function init() {
   initProfiles({ show }).catch(() => {});
   // the old per-window "notifications off" switch moved into the settings
   if (legacyNotifyOff() && state.settings?.notifications?.enabled !== false) saveSettings((cur) => ({ notifications: { ...(cur.notifications || {}), enabled: false } }));
-  setTitles(TITLES);
   initTrash();
   initCloseGuard();
   initGuard();
@@ -495,6 +503,8 @@ async function init() {
   initRecent({ show, active: () => active || 'history' });
   initFloatBar().catch(() => {});
   initAiGate();
+  initJobs().catch(() => {});
+  on('sidebar:customize', customizeSidebar);
   // "AI privacy…" from the status bar, the palette, the preview or the Ask page: Assistant › AI privacy
   on('ai-privacy:open', () => {
     show('assistant');
@@ -522,7 +532,7 @@ async function init() {
   on('settings', renderScopeChip);
   // "Send to …" never switches tools: flash the destination in the dock + toast with "Open"
   on('sent', ({ view, what }) => {
-    const item = document.querySelector(`.nav-item[data-view="${view}"]`);
+    const item = flashTarget(view);
     if (item) {
       item.classList.remove('flash');
       void item.offsetWidth;

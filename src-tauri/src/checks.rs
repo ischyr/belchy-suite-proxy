@@ -1315,7 +1315,7 @@ impl Checks {
     }
 
     /// Starts an active scan of `items` with the enabled active checks (or `only` these ids).
-    pub fn start_scan(self: &Arc<Self>, app: AppHandle, timeout: Duration, items: Vec<ScanItem>, only: Option<Vec<String>>, oob: Option<Arc<crate::oob::Oob>>) -> Result<ScanStart, String> {
+    pub fn start_scan(self: &Arc<Self>, app: AppHandle, timeout: Duration, items: Vec<ScanItem>, only: Option<Vec<String>>, oob: Option<Arc<crate::oob::Oob>>, live: bool) -> Result<ScanStart, String> {
         let mut checks = self.enabled(Kind::Active);
         if let Some(ids) = &only {
             let all: Vec<Arc<Compiled>> = self.files.read().iter().filter_map(|f| f.compiled.as_ref().ok()).filter(|c| c.def.kind == Kind::Active).cloned().collect();
@@ -1352,11 +1352,25 @@ impl Checks {
         self.scans.lock().insert(id, cancel.clone());
         let me = self.clone();
         let n_checks = checks.len() + natives.len();
+        let job = crate::jobs::begin(crate::jobs::Start {
+            kind: "scan",
+            id: id.to_string(),
+            title: if live { "Live audit".into() } else { format!("Active scan #{id}") },
+            target: if items.len() == 1 { items[0].target.origin() } else { format!("{} and {} more", items[0].target.origin(), items.len() - 1) },
+            view: "checks",
+            total: total as u64,
+            live,
+            ..Default::default()
+        });
         tauri::async_runtime::spawn(async move {
             let mut done = 0usize;
             let mut found = 0usize;
             let mut last = Instant::now();
+            let jh = job.handle();
             let emit = |done: usize, found: usize, finished: bool, label: String, error: Option<String>| {
+                jh.progress(done, total);
+                jh.found(found);
+                jh.label(&label);
                 let _ = app.emit("checks:progress", ScanProgress { id, done, total, finished, issues: found, label, error });
             };
             emit(0, 0, false, "Starting".into(), None);
@@ -1364,6 +1378,10 @@ impl Checks {
                 let target = it.target.clone();
                 let text = it.request.replace("\r\n", "\n");
                 let raw = http::text_to_message(&text, true, true);
+                jh.gate(|| cancel.load(Ordering::SeqCst)).await;
+                if cancel.load(Ordering::SeqCst) {
+                    break 'items;
+                }
                 // baseline: the request as it is
                 crate::throttle::wait(&target.host).await;
                 let started = Instant::now();
@@ -1416,6 +1434,7 @@ impl Checks {
                     // one finding per insertion point is enough
                     let mut reported: HashSet<String> = HashSet::new();
                     for (vtext, v) in variants {
+                        jh.gate(|| cancel.load(Ordering::SeqCst)).await;
                         if cancel.load(Ordering::SeqCst) {
                             break 'items;
                         }
@@ -1457,6 +1476,7 @@ impl Checks {
                 }
                 // native (Rust) checks: each runs its own request campaign against this item
                 for m in &natives {
+                    jh.gate(|| cancel.load(Ordering::SeqCst)).await;
                     if cancel.load(Ordering::SeqCst) {
                         break 'items;
                     }
@@ -1468,6 +1488,7 @@ impl Checks {
             me.flush_log(&app, true);
             emit(done.min(total), found, true, if stopped { "Stopped".into() } else { "Finished".into() }, None);
             me.scans.lock().remove(&id);
+            job.end(stopped, None);
         });
         Ok(ScanStart { id, total, checks: n_checks })
     }
@@ -1522,6 +1543,11 @@ fn default_checks() -> Vec<(String, String)> {
 // (bulk param guessing, time-based desync probes). They are written in Rust but behave
 // like any other active check: they show up in the Checks list, can be toggled, run in
 // the active scan, and raise the same Issues. `run_for` is effectively "request".
+
+/// Waits while the scan is paused (Jobs list); a stop releases it.
+async fn hold(scan_id: u64, cancel: &AtomicBool) {
+    crate::jobs::handle("scan", scan_id).gate(|| cancel.load(Ordering::SeqCst)).await;
+}
 
 pub struct NativeMeta {
     pub id: &'static str,
@@ -2415,6 +2441,7 @@ impl Checks {
 
         const SUFFIXES: &[&str] = &[".bak", "~", ".old", ".save", ".swp", ".orig", ".copy", ".1"];
         for suf in SUFFIXES {
+            hold(scan_id, cancel).await;
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -2445,6 +2472,9 @@ impl Checks {
         *done += 1;
         if last.elapsed() > Duration::from_millis(150) {
             *last = Instant::now();
+            let h = crate::jobs::handle("scan", scan_id);
+            h.progress((*done).min(total), total);
+            h.label(label);
             let _ = app.emit("checks:progress", ScanProgress { id: scan_id, done: (*done).min(total), total, finished: false, issues: found, label: label.to_string(), error: None });
         }
     }
@@ -2470,6 +2500,7 @@ impl Checks {
 
         // reflection pass: many params per request, each with a unique canary value
         for chunk in param_wordlist().chunks(24) {
+            hold(scan_id, cancel).await;
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -2498,6 +2529,7 @@ impl Checks {
 
         // behaviour pass: high-impact params one at a time, looking for a status/size change
         for name in param_impact() {
+            hold(scan_id, cancel).await;
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -2532,6 +2564,7 @@ impl Checks {
         let path = text.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
         let base_key = format!("{}{}", target.origin(), path.split('?').next().unwrap_or("/"));
         for (name, cat) in header_wordlist() {
+            hold(scan_id, cancel).await;
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -2617,6 +2650,7 @@ impl Checks {
             raw_h1("POST", &path, &host, &hd, b"0\r\n\r\nX")
         };
         for (label, payload) in [("CL.TE", &clte), ("TE.CL", &tecl)] {
+            hold(scan_id, cancel).await;
             if cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -2642,6 +2676,7 @@ impl Checks {
         }
 
         // HTTP/2 downgrade variant (TLS only — needs ALPN h2). Best-effort: a quick error is a non-finding.
+        hold(scan_id, cancel).await;
         if target.tls && !cancel.load(Ordering::SeqCst) {
             let h2 = format!("POST {path} HTTP/2\r\nHost: {host}\r\nContent-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nA\r\n");
             crate::throttle::wait(&target.host).await;

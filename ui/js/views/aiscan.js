@@ -285,7 +285,7 @@ export function init(root) {
   headEl = h('div', { class: 'card-head as-head' });
   bodyEl = h('div', { class: 'as-body' });
   mainEl = h('div', { class: 'card as-main' }, headEl, bodyEl);
-  emptyEl = h('div', { class: 'ap-empty as-empty' },
+  emptyEl = h('div', { class: 'card ap-empty as-empty' },
     h('div', {},
       h('p', {}, 'The AI scan looks at each in-scope request, decides what is worth checking (OWASP Top 10) and checks it. Each test runs as an Autopilot run in safe mode, within a request budget, and an issue is raised only when the proof replays.'),
       h('p', {}, 'Turn on ', h('b', {}, 'Auto-scan'), ' to scan new in-scope endpoints as you browse (GET only unless you allow more; logout, payment and delete-like paths are skipped), or right-click any request › ', h('b', {}, 'AI scan this request'), '.')));

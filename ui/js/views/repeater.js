@@ -1,4 +1,4 @@
-import { h, toast, fmtBytes, split, store, save, debounce, parseUrlTarget, toggleSwitch, contextMenu, toEditorText, modal, statusClass, formDialog } from '../util.js';
+import { h, toast, fmtBytes, split, store, save, debounce, parseUrlTarget, toggleSwitch, contextMenu, toEditorText, modal, statusClass, formDialog, originOf } from '../util.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditorPane, createMessagePane, requestUrl } from '../editor.js';
 import { invoke } from '../api.js';
@@ -9,6 +9,7 @@ import { requestEditorMenu, requestEditorItems, viewerMenu, enableUrlEncodeTypin
 import { createInspector, inspectorToggle } from '../inspector.js';
 import { createActionsPanel, actionsToggle, applyVars } from '../customactions.js';
 import { followRedirect, locationOf } from '../redirect.js';
+import { startJob } from '../jobs.js';
 import { noteView, registerKind, registerSource, updateRecent, reqBadge } from '../recent.js';
 
 const DEFAULT_REQ = 'GET / HTTP/1.1\nHost: example.com\nUser-Agent: Belchy\nAccept: */*\nConnection: close\n\n';
@@ -336,13 +337,17 @@ async function sendInOrder(g) {
   g.total = members.length;
   renderTabs();
   const out = [];
+  const job = startJob({ kind: 'repeater', title: `Repeater group “${g.name}”`, target: originOf(members[0].target), view: 'repeater', total: members.length, onStop: () => { g.stop = true; renderTabs(); }, stopped: () => g.stop });
   for (const t of members) {
+    await job.gate();
     if (g.stop || !tabs.includes(t)) break;
     await sendTab(t);
     out.push(t.error ? 'ERR' : t.status);
     g.done++;
+    job.progress(g.done);
     renderTabs();
   }
+  job.end();
   const stopped = g.stop;
   g.running = false;
   g.stop = false;

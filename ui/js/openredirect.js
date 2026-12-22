@@ -7,6 +7,7 @@ import { h, toast, copyText, modal, parseUrlTarget, statusClass } from './util.j
 import { invoke } from './api.js';
 import { parseRequest, openCsrfPoc } from './csrfpoc.js';
 import { sendRequestToRepeater } from './actions.js';
+import { startJob } from './jobs.js';
 import { redirectParams, redirectPayloads, injectParam, redirectTargets, redirectVerdict, nextHop, REDIRECT_RANK } from './pocanalysis.js';
 
 const KIND_CLASS = { redirect: 'bad', crlf: 'bad', scheme: 'bad', external: 'warn', reflected: 'warn', none: '', error: '' };
@@ -93,8 +94,12 @@ export function openRedirectTester(target, requestText) {
     sel = -1;
     render();
     let done = 0;
+    // the window can only be closed by stopping, so there is nowhere to jump to: History has the requests
+    const job = startJob({ kind: 'redirect', title: 'Open redirect tester', target: site, view: 'history', total: rows.length, unit: 'payloads', onStop: () => { stop = true; }, stopped: () => stop });
     for (const r of rows) {
+      await job.gate();
       if (stop) break;
+      job.label(r.label);
       statusEl.textContent = `${++done} / ${rows.length}`;
       r.reqText = injectParam(reqEl.value, param, r.payload);
       const url = parseRequest(r.reqText, target).url;
@@ -110,6 +115,8 @@ export function openRedirectTester(target, requestText) {
         for (let k = 0; followCb.checked && k < MAX_HOPS && !stop; k++) {
           const next = nextHop(stepUrl, targets, site);
           if (!next || next === stepUrl) break;
+          await job.gate();
+          if (stop) break;
           const hp = await send(parseUrlTarget(next), hopRequest(next, reqEl.value)).catch((e) => ({ status: 0, raw: String(e) }));
           const ht = redirectTargets(hp.raw);
           r.hops.push({ url: next, status: hp.status, targets: ht.targets });
@@ -121,8 +128,11 @@ export function openRedirectTester(target, requestText) {
         r.error = String(e);
         r.verdict = { kind: 'error', label: 'Not sent', detail: r.error };
       }
+      job.progress(done);
+      job.found(rows.filter((x) => x.verdict && (REDIRECT_RANK[x.verdict.kind] || 0) >= 5).length);
       render();
     }
+    job.end();
     running = false;
     runBtn.textContent = 'Run';
     const hits = rows.filter((r) => r.verdict && (REDIRECT_RANK[r.verdict.kind] || 0) >= 5).length;

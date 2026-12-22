@@ -9,6 +9,7 @@ import { invoke } from '../api.js';
 import { VTable } from '../vtable.js';
 import { pget, pset } from '../pstore.js';
 import { on } from '../store.js';
+import { startJob } from '../jobs.js';
 import { splitResponse } from '../pocanalysis.js';
 import { evaluateCsp, evaluateHsts, evaluateCookies, evaluateCors, evaluateFraming, evaluateOther, evaluateTls, overallGrade, allFindings, noncesOf, metaCsp, parseCsp, STRICT_CSP } from '../secheaders.js';
 
@@ -274,16 +275,21 @@ async function runList(list) {
   stop = false;
   runAllBtn.querySelector('span').textContent = 'Stop';
   let n = 0;
+  const job = startJob({ kind: 'headers', title: 'Security headers & TLS', target: list.length === 1 ? list[0].host : `${list.length} hosts`, view: 'headers', total: list.length, unit: 'hosts', onStop: () => { stop = true; }, stopped: () => stop });
   try {
     for (const e of list) {
+      await job.gate();
       if (stop) break;
+      job.progress(n);
       n++;
-      await checkHost(e, (s) => { statusEl.textContent = `${list.length > 1 ? `${n} / ${list.length} · ` : ''}${s}…`; });
+      await checkHost(e, (s) => { job.label(`${e.host} · ${s}`); statusEl.textContent = `${list.length > 1 ? `${n} / ${list.length} · ` : ''}${s}…`; });
       if (!selKey || list.length === 1) selKey = keyOf(e);
       refreshTable();
       showDetail();
     }
   } finally {
+    job.progress(n);
+    job.end();
     running = false;
     runAllBtn.querySelector('span').textContent = 'Check all hosts';
     const done = list.slice(0, n).map((e) => results[keyOf(e)]).filter(Boolean);

@@ -118,7 +118,7 @@ export function init(root) {
       reload(false);
     }
   } }, 'Clear all');
-  const side = h('div', { class: 'org-side' },
+  const side = h('div', { class: 'card org-side' },
     h('div', { class: 'org-toolbar' }, h('span', { class: 'org-head-title' }, 'Shelf'), countEl, h('div', { class: 'spacer' }), clearBtn),
     listEl);
 

@@ -1258,6 +1258,7 @@ struct Crawl {
     fresh: Mutex<Vec<Found>>,
     fresh_forms: Mutex<Vec<FormInfo>>,
     cancel: Arc<AtomicBool>,
+    job: crate::jobs::Handle,
     slot: tokio::sync::Mutex<Instant>,
     dir: PathBuf,
     browser: Mutex<Option<Arc<Browser>>>,
@@ -1424,6 +1425,7 @@ impl Crawl {
     async fn fetch(&self, job: Job) {
         self.pace().await;
         crate::throttle::wait(&job.u.t.host).await;
+        self.hold().await;
         if self.cancel.load(Ordering::SeqCst) {
             return;
         }
@@ -1571,6 +1573,7 @@ impl Crawl {
             return;
         }
         let Ok(_permit) = self.render_sem.acquire().await else { return };
+        self.hold().await;
         if self.cancel.load(Ordering::SeqCst) {
             return;
         }
@@ -1616,8 +1619,14 @@ impl Crawl {
         }
     }
 
+    /// Waits while the run is paused (Jobs list).
+    async fn hold(&self) {
+        self.job.gate(|| self.cancel.load(Ordering::SeqCst)).await;
+    }
+
     async fn worker(self: Arc<Self>) {
         loop {
+            self.hold().await;
             if self.cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -1666,6 +1675,7 @@ impl Crawl {
                 let mut total = 0usize;
                 let mut errors: Vec<String> = Vec::new();
                 for d in me.domains.clone() {
+                    me.hold().await;
                     if me.cancel.load(Ordering::SeqCst) {
                         break;
                     }
@@ -1885,6 +1895,10 @@ impl Urlx {
             .collect();
         let dir = dir_of(&eng.data_dir, &id);
         let _ = std::fs::create_dir_all(dir.join("resp"));
+        let job = {
+            let s = data.lock().summary.clone();
+            crate::jobs::begin(crate::jobs::Start { kind: "urlx", id: s.id, title: "URL extraction".into(), target: s.name, view: "scanning", unit: "pages", ..Default::default() })
+        };
         let crawl = Arc::new(Crawl {
             eng: eng.clone(),
             data: data.clone(),
@@ -1903,6 +1917,7 @@ impl Urlx {
             fresh: Mutex::new(Vec::new()),
             fresh_forms: Mutex::new(Vec::new()),
             cancel: cancel.clone(),
+            job: job.handle(),
             slot: tokio::sync::Mutex::new(Instant::now()),
             dir,
             browser: Mutex::new(None),
@@ -1940,6 +1955,7 @@ impl Urlx {
                 };
             }
             me.save(&eng, &crawl.data);
+            job.end(cancel.load(Ordering::SeqCst), err.clone());
             let _ = eng.app.emit("urlx:progress", &crawl.data.lock().summary);
         });
         Ok(id)
@@ -1960,6 +1976,9 @@ impl Urlx {
                     n += 1;
                     if n % 2 == 0 {
                         let s = c.refresh_summary();
+                        c.job.progress(s.fetched, s.fetched + s.queued);
+                        c.job.found(s.urls);
+                        c.job.label(&s.phase);
                         let _ = eng.app.emit("urlx:progress", &s);
                     }
                     if n % 20 == 0 {

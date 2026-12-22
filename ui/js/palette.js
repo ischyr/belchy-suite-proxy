@@ -22,7 +22,7 @@ import { planView } from './nlrun.js';
 let cfg = null; // { views, titles, show, active(), actions() }
 let ui = null; // the open palette
 
-const GROUPS = ['AI', 'Recent', 'This request', 'This page', 'Actions', 'Pages', 'Issues', 'Requests', 'Guide', 'Help'];
+const GROUPS = ['AI', 'Recent', 'This request', 'This page', 'Actions', 'Pages', 'Settings', 'Issues', 'Requests', 'Guide', 'Help'];
 const MRU_KEY = 'pal.mru';
 // what an empty palette offers first for the current request
 const PREFER = ['Send to Repeater', 'Send to Intruder', 'Run active checks', 'Minimize request', 'Copy as curl command', 'Copy URL'];
@@ -113,6 +113,7 @@ function staticCommands(ctx) {
   for (const a of page) list.push({ id: `pa:${cfg.active()}:${a.label}`, group: 'This page', ic: a.ic || 'play', keywords: `${title} ${a.keywords || ''}`, ...a });
   for (const a of cfg.actions()) list.push({ group: 'Actions', ic: a.ic || 'wand', ...a });
   list.push(...pages());
+  list.push(...(cfg.views.settings?.paletteSettings?.(() => cfg.show('settings')) || []));
   return list;
 }
 
@@ -306,7 +307,7 @@ export function openPalette(initial = '') {
       recent.forEach((it, i) => scored.push({ it: { ...it, ic: it.ic || (it.group === 'This request' ? 'send' : 'list'), group: 'Recent' }, s: 100 - i }));
       const seen = new Set(recent.map((r) => r.id));
       for (const it of base) {
-        if (seen.has(it.id)) continue;
+        if (seen.has(it.id) || it.group === 'Settings') continue; // settings only show when searched for
         if (it.group === 'This request') {
           const p = PREFER.indexOf(it.label);
           if (p >= 0) scored.push({ it, s: 50 - p });
@@ -328,9 +329,11 @@ export function openPalette(initial = '') {
       by.get(x.it.group).push(x);
     }
     const lim = (g) => (only ? 60 : !tokens.length ? (g === 'Pages' ? 60 : 12) : g === 'Requests' ? 8 : 6);
+    const best = (x) => x.xs[0].s - (x.g === 'Settings' ? 30 : 0);
     const groups = [...by.entries()]
       .map(([g, xs]) => ({ g, xs: xs.sort((a, b) => b.s - a.s).slice(0, lim(g)) }))
-      .sort((a, b) => (tokens.length ? b.xs[0].s - a.xs[0].s : 0) || GROUPS.indexOf(a.g) - GROUPS.indexOf(b.g));
+      // a setting named like an action (“Cache poisoning” notifications) comes after the action
+      .sort((a, b) => (tokens.length ? best(b) - best(a) : 0) || GROUPS.indexOf(a.g) - GROUPS.indexOf(b.g));
     // natural-language intent → offer the AI planner (first when it reads like one and nothing fits well)
     const raw = input.value.trim();
     if (only ? only.has('AI') : tokens.length >= 2 && !/^[>#!?]/.test(raw)) {

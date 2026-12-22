@@ -797,5 +797,5 @@ export function mount() {
   });
   listen('project:changed', () => { showForm(); loadRuns(); });
 
-  return { runs: runsEl, main: mainEl, show: () => { loadRuns(); if (!resultEl.hidden) renderRun(); } };
+  return { runs: runsEl, main: mainEl, open: openRun, show: () => { loadRuns(); if (!resultEl.hidden) renderRun(); } };
 }

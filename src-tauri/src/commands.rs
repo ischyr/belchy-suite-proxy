@@ -793,6 +793,46 @@ pub async fn run_cancel(id: u64) -> Res<()> {
     Ok(())
 }
 
+// ---- running jobs (one list for every tool, see jobs.rs) ----------------------
+
+#[tauri::command]
+pub async fn jobs_list() -> Res<Vec<crate::jobs::Info>> {
+    Ok(crate::jobs::list())
+}
+
+#[tauri::command]
+pub async fn job_stop(eng: Eng<'_>, key: String) -> Res<()> {
+    eng.job_stop(&key);
+    Ok(())
+}
+
+/// Pauses / resumes a job; false when it can't be paused (or is over).
+#[tauri::command]
+pub async fn job_pause(key: String, paused: bool) -> Res<bool> {
+    Ok(crate::jobs::set_paused(&key, paused))
+}
+
+#[tauri::command]
+pub async fn jobs_pause_all(paused: bool) -> Res<()> {
+    for k in crate::jobs::active_keys() {
+        crate::jobs::set_paused(&k, paused);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn jobs_stop_all(eng: Eng<'_>) -> Res<()> {
+    eng.jobs_stop_all();
+    Ok(())
+}
+
+/// Removes finished jobs from the list (every finished one when `keys` is empty).
+#[tauri::command]
+pub async fn jobs_dismiss(keys: Vec<String>) -> Res<()> {
+    crate::jobs::dismiss(&keys);
+    Ok(())
+}
+
 /// Parses a check without saving it (editor feedback).
 #[tauri::command]
 pub async fn checks_validate(source: String) -> Res<String> {
@@ -805,7 +845,7 @@ pub async fn checks_scan(eng: Eng<'_>, items: Vec<crate::checks::ScanItem>, only
     for it in &items {
         eng.coverage.touch(eng.inner(), "Active scan", &it.target, it.request.as_bytes());
     }
-    eng.checks.start_scan(eng.app.clone(), eng.timeout(), items, only, Some(eng.oob.clone()))
+    eng.checks.start_scan(eng.app.clone(), eng.timeout(), items, only, Some(eng.oob.clone()), false)
 }
 
 /// Stop every running active scan (incl. live-audit batches) and clear the live-audit queue.

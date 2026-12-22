@@ -2849,7 +2849,18 @@ impl Nuclei {
     async fn run(self: Arc<Self>, eng: Arc<crate::engine::Engine>, inputs: Vec<Input>, tpls: Vec<(String, PathBuf, PathBuf)>, cfg: RunConfig, id: u64) {
         use futures_util::StreamExt;
         let started = Instant::now();
+        let job = crate::jobs::begin(crate::jobs::Start {
+            kind: "nuclei",
+            id: id.to_string(),
+            title: format!("Nuclei · {} template{}", tpls.len(), if tpls.len() == 1 { "" } else { "s" }),
+            target: if inputs.len() == 1 { inputs[0].base.clone() } else { format!("{} and {} more", inputs[0].base, inputs.len() - 1) },
+            view: "nuclei",
+            total: (tpls.len() * inputs.len()) as u64,
+            unit: "template runs",
+            ..Default::default()
+        });
         let ctx = Arc::new(RunCtx {
+            job: job.handle(),
             me: self.clone(),
             eng: eng.clone(),
             cfg: cfg.clone(),
@@ -2880,6 +2891,7 @@ impl Nuclei {
             .await;
         let stopped = !self.live(id);
         ctx.emit(true, stopped, if stopped { "Stopped".into() } else { "Finished".into() });
+        job.end(stopped, None);
     }
 }
 
@@ -2892,6 +2904,7 @@ struct Slot {
 }
 
 struct RunCtx {
+    job: crate::jobs::Handle,
     me: Arc<Nuclei>,
     eng: Arc<crate::engine::Engine>,
     cfg: RunConfig,
@@ -2940,6 +2953,9 @@ impl RunCtx {
             running,
             running_total,
         };
+        self.job.progress(p.done, p.total);
+        self.job.found(p.matched);
+        self.job.label(p.running.first().map(|s| s.as_str()).unwrap_or(&p.label));
         *self.me.progress.lock() = Some(p.clone());
         let _ = self.eng.app.emit("nuclei:progress", p);
     }
@@ -2999,6 +3015,7 @@ impl RunCtx {
     }
 
     async fn task(&self, t: usize, i: usize) {
+        self.job.gate(|| !self.me.live(self.id)).await;
         // a stopped run leaves the remaining template runs undone
         if !self.me.live(self.id) {
             return;
@@ -3175,6 +3192,7 @@ impl RunCtx {
             let mut n = 0usize;
             for combo in &list {
                 for item in &r.items {
+                    self.job.gate(|| !self.me.live(self.id)).await;
                     if !self.me.live(self.id) || self.host_dead(&inp.target.host) || sent >= max {
                         break 'blocks;
                     }

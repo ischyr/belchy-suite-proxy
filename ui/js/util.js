@@ -34,6 +34,46 @@ export function fmtBytes(n) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
+/** Card columns that use the whole width: as many columns of at least `min` px as fit, each item
+ *  in the shortest one so far (reading order stays roughly row by row). `el.set(items)` fills it. */
+export function masonry({ min = 540, max = 4, gap = 12, cls = '' } = {}) {
+  const el = h('div', { class: `masonry ${cls}`.trim() });
+  let items = [];
+  let width = 0;
+  let n = 0;
+  const layout = () => {
+    const want = Math.max(1, Math.min(max, items.length || 1, Math.floor((width + gap) / (min + gap))));
+    if (want === n) return;
+    n = want;
+    const cols = Array.from({ length: n }, () => h('div', { class: 'masonry-col' }));
+    cols[0].append(...items);
+    el.replaceChildren(...cols);
+    if (n === 1) return;
+    // measured in one layout pass, then dealt out
+    const hs = items.map((it) => it.offsetHeight);
+    const tall = new Array(n).fill(0);
+    items.forEach((it, j) => {
+      const i = tall.indexOf(Math.min(...tall));
+      cols[i].append(it);
+      tall[i] += hs[j] + gap;
+    });
+  };
+  new ResizeObserver((entries) => {
+    const w = entries[entries.length - 1].contentRect.width;
+    if (!w) return;
+    width = w;
+    layout();
+  }).observe(el);
+  el.set = (list) => {
+    items = list.filter(Boolean);
+    n = 0;
+    if (width) layout();
+    else el.replaceChildren(...items); // laid out by the observer before the first paint
+    return el;
+  };
+  return el;
+}
+
 export function debounce(fn, ms) {
   let t;
   return (...a) => {

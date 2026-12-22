@@ -341,7 +341,7 @@ class Stop extends Error {}
  * Runs the probes. send(bytes) → {status, raw, ms}; get(url) → {status, raw, ms, url, text} (fetches a
  * stored file with the upload's cookies); findIn() → {raw} | null (re-reads a page that links uploads).
  */
-export async function runUploads({ template, sample, probes, send, get, findIn = null, storedAt = '', concurrency = 2, delay = 0, emit = () => {}, stopped = () => false }) {
+export async function runUploads({ template, sample, probes, send, get, findIn = null, storedAt = '', concurrency = 2, delay = 0, emit = () => {}, stopped = () => false, gate = null }) {
   const results = [];
   const stats = { sent: 0, done: 0, total: probes.length, accepted: 0, found: 0 };
   const tag = rnd(4);
@@ -349,6 +349,7 @@ export async function runUploads({ template, sample, probes, send, get, findIn =
   const fire = async (fn) => {
     if (stopped()) throw new Stop();
     if (delay) await new Promise((r) => setTimeout(r, delay));
+    if (gate) await gate(); // paused from the Jobs list
     if (stopped()) throw new Stop();
     stats.sent++;
     return fn();
