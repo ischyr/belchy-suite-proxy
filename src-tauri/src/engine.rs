@@ -1089,10 +1089,11 @@ impl Engine {
                 }
             }
         }
-        for id in &restored {
-            if let Some(s) = self.with_entry(*id, |e| e.summary()) {
-                let _ = self.events.send(s);
-            }
+        // as one event of its own: the UI ignores updates for rows it has seen deleted
+        let rows: Vec<Summary> = restored.iter().filter_map(|id| self.with_entry(*id, |e| e.summary())).collect();
+        let _ = self.app.emit("history:restored", &rows);
+        for (id, s) in restored.iter().zip(rows) {
+            let _ = self.events.send(s); // pages that follow new traffic
             self.persist(Op::Upsert(*id));
         }
         if let Some(max) = restored.iter().max() {

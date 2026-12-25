@@ -3,6 +3,7 @@
 // change the response (reflection or attribute diffs, narrowed down by binary splitting) and saves
 // confirmed finds per project; the Inventory merges them in, flagged "hidden".
 import { h, toast, split, parseUrlTarget, store, save, esc, copyText, statusClass, contextMenu, confirmDialog, originOf } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -154,6 +155,7 @@ async function start() {
   notesEl.textContent = '';
   updateBadges();
   setStatus('Preparing names…');
+  refreshNotes();
   const { names, headerExtra, learnt, listed } = await gatherNames(kinds);
   if (learnt) addNote('info', `${learnt} extra names learnt from the page, the request and History for ${target.host}`);
   if (listed) addNote('info', `${listed} names from the wordlist`);
@@ -183,12 +185,15 @@ async function start() {
   job.end({ error: res.error });
   scheduleReqTable();
   running = false;
+  refreshNotes();
   startBtn.hidden = false;
   stopBtn.hidden = true;
   const secs = Math.round((Date.now() - started) / 1000);
   setStatus(`${res.error ? 'Failed' : res.stopped ? 'Stopped' : 'Finished'} · ${res.stats.sent} requests in ${secs}s · ${found} new finding${found === 1 ? '' : 's'}`);
   if (!res.error && !res.stopped) toast(found ? `Discovery found ${found} hidden input${found === 1 ? '' : 's'}: added to the Params inventory` : 'Discovery finished: nothing changed the response', found ? 'ok' : 'info', 5000);
 }
+
+const refreshNotes = () => { table.refreshEmpty(); reqTable.refreshEmpty(); };
 
 let reqTimer = 0;
 function scheduleReqTable() {
@@ -399,7 +404,7 @@ export function createDiscover({ changed }) {
   tableSeg.dataset.m = 'findings';
   table = new VTable({
     storeKey: 'pm-findings',
-    empty: 'No hidden inputs yet. Load a request above and Start.',
+    empty: () => (running ? es.busy('Hidden inputs are listed here as they are confirmed.') : reqRows.length ? es.done('No hidden inputs found', 'Nothing changed the response. Try a bigger wordlist or other locations.') : es.idle('Not started yet', 'Load a request above, then press Start. Hidden inputs that change the response are listed here.', 'braces')),
     onSelect: (r) => showDetail(r),
     onContext: (r, e) => findingMenu(r, e),
     onActivate: (r) => sendRequestToRepeater(r.target, r.request, r.name),
@@ -416,7 +421,7 @@ export function createDiscover({ changed }) {
   });
   reqTable = new VTable({
     storeKey: 'pm-requests',
-    empty: 'Every request of the current run is listed here.',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Every request of the current run is listed here.', 'braces')),
     onSelect: (r) => showDetail(r),
     columns: [
       { key: 'n', label: '#', width: 54, align: 'right' },
@@ -437,7 +442,8 @@ export function createDiscover({ changed }) {
     table.el, reqTable.el);
 
   detailReq = createMessagePane({ title: 'Request', empty: 'Select a finding or a request', storeKey: 'pm-dreq', menu: (e) => viewerMenu(e, { pane: detailReq, kind: 'request', target: () => (shown && shown.target) || target }) });
-  detailResp = createMessagePane({ title: 'Response', empty: '', storeKey: 'pm-dresp', renderable: true, menu: (e) => viewerMenu(e, { pane: detailResp, kind: 'response', target: () => target }) });
+  detailResp = createMessagePane({ title: 'Response', empty: 'Select a finding or a request', storeKey: 'pm-dresp', renderable: true, menu: (e) => viewerMenu(e, { pane: detailResp, kind: 'response', target: () => target }) });
+  table.link(detailReq, detailResp);
   sideSeg = h('div', { class: 'seg pm-side', title: 'The response with the parameter, or the baseline without it', hidden: true },
     h('button', { 'data-m': 'response', class: 'on', onclick: () => showSide('response') }, 'With'),
     h('button', { 'data-m': 'baseline', onclick: () => showSide('baseline') }, 'Baseline'));

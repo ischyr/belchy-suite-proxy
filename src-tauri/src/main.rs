@@ -18,6 +18,11 @@ mod graph;
 mod commands;
 mod engine;
 mod estate;
+mod explain;
+mod payloadhelp;
+mod cvedb;
+mod cvescan;
+mod versions;
 mod extensions;
 mod fuzz;
 mod guard;
@@ -243,6 +248,7 @@ fn main() {
             commands::history_clear,
             commands::history_delete,
             commands::history_annotate,
+            commands::history_annotate_many,
             commands::save_text,
             commands::intercept_set,
             commands::intercept_list,
@@ -426,6 +432,23 @@ fn main() {
             commands::idor_rescan,
             commands::idor_reset,
             commands::copilot_suggest,
+            commands::explain_block,
+            commands::payload_generate,
+            commands::payload_check,
+            commands::open_link,
+            commands::cve_view,
+            commands::cve_matches,
+            commands::cve_start,
+            commands::cve_review,
+            commands::cve_put,
+            commands::cve_remove,
+            commands::cve_search,
+            commands::cve_issue,
+            commands::cve_templates,
+            commands::cve_list,
+            commands::cve_list_update,
+            commands::cve_list_import,
+            commands::cve_list_export,
             commands::palette_plan,
             commands::ai_privacy_get,
             commands::ai_privacy_set,

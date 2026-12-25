@@ -7,8 +7,11 @@ import { pget, pset } from '../pstore.js';
 import { sendRequestToRepeater, sendRequestToIntruder, sendTextToComparer, sendToDecoder, saveText, sendRequestToMacros, sendRequestToFuzzer } from '../actions.js';
 import { convertSelectionItem, clipboardItems } from '../menus.js';
 import { createAttackResults } from '../attackresults.js';
+import { explainBlock } from '../explain.js';
+import { openPayloadHelp } from '../payloadhelp.js';
 import { allMacros, getMacro, macroDef, macroTotal } from '../macrostore.js';
 import { icon } from '../icons.js';
+import { featureOn } from '../edition.js';
 
 const ATTACKS = [
   ['sniper', 'Sniper', 'One payload set; each position is attacked in turn.'],
@@ -58,6 +61,7 @@ function send(kind, p) {
   else if (kind === 'comparer') sendTextToComparer(p.text, p.label);
   else if (kind === 'decoder') sendToDecoder(p.text);
   else if (kind === 'macros') sendRequestToMacros(p.target, p.text, p.name);
+  else if (kind === 'explain') explainBlock(p.block, p.anchor);
   else if (kind === 'fuzzer') sendRequestToFuzzer(p.target, p.text);
 }
 
@@ -67,6 +71,19 @@ async function pasteFromFile(ed) {
     if (input.files[0]) ed.setValueUndoable(toEditorText(await input.files[0].text()));
   });
   input.click();
+}
+
+function payloadHelp() {
+  readTarget();
+  // one payload set per position: the helper is told about the place this set goes to
+  let n = -1;
+  const one = neededSets() > 1;
+  const text = tplPane.editor.value.replace(/§([^§]*)§/g, (m, v) => (++n === setIdx || !one ? m : v));
+  openPayloadHelp({ intruder: true, target: { ...cfg.target }, request: text });
+}
+
+export function paletteActions() {
+  return featureOn('assistant') ? [{ label: 'Payload helper for this payload set…', keywords: 'ai filter waf bypass generate payloads', action: () => setTimeout(payloadHelp, 0) }] : [];
 }
 
 function countPositions(t) {
@@ -329,6 +346,7 @@ export function init(root) {
         { label: 'Clear §', action: clearMarkers },
         { label: 'Auto §', action: autoMarkers },
         { sep: true },
+        { label: 'Payload helper…', disabled: !featureOn('assistant'), hint: featureOn('assistant') ? '' : 'Pro', action: payloadHelp },
         { label: 'Send to Repeater', hint: 'Ctrl+R', action: () => sendRequestToRepeater({ ...cfg.target }, ed.value.replace(/§/g, '')) },
         { label: 'Copy to file', action: () => saveText('intruder-template.txt', ed.value) },
         { label: 'Paste from file', action: () => pasteFromFile(ed) },
@@ -402,9 +420,10 @@ export function init(root) {
       'div',
       { class: 'card-body intruder-side', style: { flex: '1' } },
       h('div', { class: 'row wrap' },
-        h('button', { class: 'btn sm', onclick: () => fileIn.click() }, iconEl('upload'), 'Load file…'),
+        h('button', { class: 'btn sm', onclick: () => fileIn.click() }, 'Load file…'),
         h('button', { class: 'btn sm', onclick: async () => { try { const t = await readClipboard(); payloadTa.value += (payloadTa.value && !payloadTa.value.endsWith('\n') ? '\n' : '') + t; cfg.sets[setIdx] = payloadTa.value; updateCounts(); persist(); } catch (e) { toast('Clipboard unavailable: ' + e, 'error'); } } }, 'Paste'),
         h('button', { class: 'btn sm', onclick: numbers }, 'Numbers…'),
+        featureOn('assistant') ? h('button', { class: 'btn sm', title: 'Describe a filter in words and get payloads that fit it', onclick: payloadHelp }, iconEl('spark'), 'Payload helper…') : null,
         h('button', { class: 'btn sm ghost', onclick: () => { payloadTa.value = ''; cfg.sets[setIdx] = ''; updateCounts(); persist(); } }, 'Clear'),
         fileIn,
       ),
@@ -475,6 +494,16 @@ export function init(root) {
   on('intruder:payloads', (lines) => {
     if (!Array.isArray(lines) || !payloadTa) return;
     cfg.sets[setIdx] = lines.join('\n');
+    payloadTa.value = cfg.sets[setIdx];
+    updateCounts();
+    persist();
+    setMode('configure');
+  });
+  // Payload helper: keep what is in the set, add what is new
+  on('intruder:payloads-add', (lines) => {
+    const have = parseList(payloadTa.value);
+    const known = new Set(have);
+    cfg.sets[setIdx] = [...have, ...lines.filter((l) => !known.has(l))].join('\n');
     payloadTa.value = cfg.sets[setIdx];
     updateCounts();
     persist();

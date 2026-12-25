@@ -3,6 +3,7 @@
 // delay only one of them shares is a real desync, not jitter. Every probe uses a fresh connection
 // that is closed immediately, so nothing can affect another user's traffic.
 import { h, toast, split, statusClass, contextMenu, copyText, esc } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditor } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -58,6 +59,7 @@ function setRunning(on) {
   runBtn.className = on ? 'btn danger' : 'btn primary';
   runBtn.append(iconEl(on ? 'stop' : 'crosshair'), on ? 'Stop' : 'Run probes');
   runBtn.title = on ? 'Stop after the current probe' : '';
+  table?.refreshEmpty();
 }
 
 function setStatus(text) {
@@ -163,7 +165,7 @@ function renderVerdicts(report) {
 function showRow(row) {
   evidenceEl.textContent = '';
   if (!row) {
-    evidenceEl.append(h('div', { class: 'wc-ev-empty' }, 'Select a probe to see its exact bytes and timing.'));
+    evidenceEl.append(es.note(rows.length ? es.done('Select a probe', 'Its exact bytes and timing show here.') : running ? es.busy('', 'Waiting for the first result…') : es.idle('No probe sent yet')));
     return;
   }
   const outcome = row.error ? `error: ${row.error}`
@@ -255,7 +257,7 @@ export function init(root) {
     ],
     sort: { key: 'id', dir: 1 },
     storeKey: 'smuggle',
-    empty: 'Load a request and click Run probes',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Load a request above, then press Run probes.', 'swap')),
     onSelect: showRow,
     onContext: rowMenu,
     rowClass: (r) => (r.timed_out || /confirms desync/.test(r.note || '') ? 'smg-row-hot' : ''),
@@ -265,6 +267,7 @@ export function init(root) {
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Probes'), statusEl, reportBtn),
     table.el);
   evidenceEl = h('div', { class: 'card smg-evidence' });
+  table.link(() => { if (table.selectedId == null) showRow(null); });
   showRow(null);
 
   const bottom = split([resultsCard, evidenceEl], { dir: 'h', key: 'smg-h', initial: 0.6, min: 300 });

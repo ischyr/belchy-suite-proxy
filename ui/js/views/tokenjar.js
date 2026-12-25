@@ -3,6 +3,7 @@
 // expiry) with the common misconfigurations called out; JWTs are decoded inline. Each entry keeps
 // a "set by" / "used in" backlink to the exact requests, which open in the message pane below.
 import { h, split, debounce, copyText, toast, esc, contextMenu } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { emit } from '../store.js';
@@ -177,11 +178,10 @@ function jwtBlock(value) {
 
 function renderDetail() {
   detailEl.textContent = '';
+  pane.setWaiting(jar.cookies.length || jar.tokens.length ? null : 'idle');
   if (!selected) {
-    detailEl.append(h('div', { class: 'tj-empty' },
-      h('div', { class: 'tj-empty-t' }, 'Select a cookie or token'),
-      h('p', {}, 'Every cookie, bearer / API token and JWT seen in traffic is collected here — decoded, with its security flags and the exact requests that ', h('b', {}, 'set'), ' or ', h('b', {}, 'used'), ' it. Click a ', h('span', { class: 'tj-chip' }, '#id'), ' to open that request below.')));
-    pane.setEmpty('Select a cookie or token, then a request id to see it in context.');
+    detailEl.append(h('div', { class: 'tj-empty' }, es.note(es.idle(jar.cookies.length || jar.tokens.length ? 'Select a cookie or token' : 'Nothing to show yet', h('p', {}, 'Every cookie, bearer / API token and JWT seen in traffic is collected here — decoded, with its security flags and the exact requests that ', h('b', {}, 'set'), ' or ', h('b', {}, 'used'), ' it. Click a ', h('span', { class: 'tj-chip' }, '#id'), ' to open that request below.')))));
+    pane.setEmpty('Select a request id above to see it here.');
     return;
   }
   if (selected.kind === 'cookie') renderCookieDetail(selected.row);
@@ -323,7 +323,7 @@ export function init(el) {
 
   cookieTable = new VTable({
     storeKey: 'tj-cookies',
-    empty: 'No cookies seen yet — browse the target and they collect here.',
+    empty: () => (jar.cookies.length ? es.noMatch() : es.idle('No cookies yet', 'Browse the target: every cookie seen in traffic is listed here.', 'cookie')),
     rowHeight: 26,
     onSelect: selectCookie,
     sort: { key: 'sensitive', dir: -1 },
@@ -339,7 +339,7 @@ export function init(el) {
   });
   tokenTable = new VTable({
     storeKey: 'tj-tokens',
-    empty: 'No bearer / API tokens or JWTs seen yet.',
+    empty: () => (jar.tokens.length ? es.noMatch() : es.idle('No tokens yet', 'Every bearer token, API token and JWT seen in traffic is listed here.', 'key')),
     rowHeight: 26,
     onSelect: selectToken,
     sort: { key: 'jwt', dir: -1 },
@@ -358,7 +358,7 @@ export function init(el) {
   tokenWrap = h('div', { class: 'card tj-list', hidden: true }, tokenTable.el);
 
   detailEl = h('div', { class: 'tj-detail' });
-  pane = createMessagePane({ title: 'Request', empty: 'Select a request id above to see it here.', storeKey: 'tj-req' });
+  pane = createMessagePane({ title: 'Request', waiting: 'No request to show yet', empty: 'Select a request id above to see it here.', storeKey: 'tj-req' });
   const rightCol = h('div', { class: 'tj-right' },
     split([detailEl, h('div', { class: 'card tj-reqcard' }, pane.el)], { dir: 'v', key: 'tj-v', initial: 0.56, min: 160 }));
 

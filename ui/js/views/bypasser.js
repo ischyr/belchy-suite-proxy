@@ -1,6 +1,7 @@
 // Bypasser — 403/401 forbidden-bypass tester, laid out like Intruder: a request to test and a
 // table of every path/header/method variant, with each result streaming in live as it is tried.
 import { h, toast, split, statusClass, fmtBytes, contextMenu, copyText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditor, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -34,6 +35,7 @@ function setRunning(on) {
   running = on;
   runBtn.disabled = on;
   stopBtn.hidden = !on;
+  table?.refreshEmpty();
 }
 
 function renderStatus(done) {
@@ -72,8 +74,8 @@ async function run() {
     total = start.total || 0;
     rows = [];
     table.setData([]);
-    reqPane.setEmpty('Running…');
-    respPane.setEmpty('');
+    reqPane.setEmpty('Select a result');
+    respPane.setEmpty('Select a result');
     setRunning(true);
     renderStatus(false);
   } catch (e) {
@@ -146,7 +148,7 @@ export function init(root) {
     ],
     sort: { key: 'idx', dir: 1 },
     storeKey: 'bypass',
-    empty: 'Load a 403/401 request and click Run bypass',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Load a forbidden (403 / 401) request above, then press Run bypass.', 'bypass')),
     onSelect: showRow,
     onContext: rowMenu,
     rowClass: (r) => (r.bypassed ? 'byp-row-hit' : ''),
@@ -156,7 +158,8 @@ export function init(root) {
     table.el);
 
   reqPane = createMessagePane({ title: 'Request', empty: 'Select a result', storeKey: 'byp-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'byp-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'byp-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => target }) });
+  table.link(reqPane, respPane);
   const detail = h('div', { class: 'card byp-detail' }, split([reqPane.el, respPane.el], { dir: 'h', key: 'byp-msg' }));
 
   const bottom = split([tableCard, detail], { dir: 'v', key: 'byp-v', initial: 0.46 });

@@ -3,6 +3,7 @@
 // Edits go through the editor's undo stack (Ctrl+Z works). A "Selected text" section decodes
 // whatever is selected (URL, Base64, HTML, JWT) and can write it back re-encoded.
 import { h, esc, debounce, copyText } from './util.js';
+import * as es from './emptystate.js';
 import { icon } from './icons.js';
 
 // ---------------------------------------------------------------- decoding helpers
@@ -495,7 +496,7 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
         body.append(section(`${parsed.kind}:${sec}`, label, sec === 'attrs' ? null : items.length, list, add));
       }
     }
-    if (!any) body.append(h('div', { class: 'insp-empty insp-none' }, 'Nothing to inspect yet'));
+    if (!any) body.append(es.note('Nothing to inspect yet', 'sm'));
     body.scrollTop = scroll;
   }
 
@@ -558,6 +559,8 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
     },
   };
   el.classList.toggle('closed', !open);
+  // before anything is loaded the panel says so (later renders follow the editors)
+  if (open) setTimeout(() => { if (!body.childNodes.length) render(); }, 0);
   return api;
 }
 

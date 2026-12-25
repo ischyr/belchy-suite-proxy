@@ -3,6 +3,7 @@
 // traversal / LFI that wants an absolute path, select the file and you get a ready candidate list
 // to copy, save as a wordlist, or send to Intruder as the payload set for the vulnerable parameter.
 import { h, split, debounce, statusClass, fmtBytes, copyText, toast, store, save, contextMenu, esc } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { emit } from '../store.js';
@@ -46,9 +47,7 @@ function selectFile(r) { selected = r; renderPanel(); }
 async function renderPanel() {
   panelEl.textContent = '';
   if (!selected) {
-    panelEl.append(h('div', { class: 'flog-empty' },
-      h('div', { class: 'flog-empty-t' }, 'Where does this file live on disk?'),
-      h('p', {}, 'Select a file or directory on the left. You get the likely ', h('b', {}, 'absolute filesystem paths'), ' — from the common web-root layouts and the site hostname — to try against a path-traversal / LFI parameter.')));
+    panelEl.append(es.note(es.idle(rows.length ? 'Select a file or directory' : 'Nothing to show yet', ['Pick a file on the left to get its likely ', h('b', {}, 'absolute filesystem paths'), ' (from the common web-root layouts and the site hostname) to try against a path-traversal / LFI parameter.'])));
     return;
   }
   const sep = ''; // computed per-path below
@@ -136,7 +135,7 @@ export function init(el) {
 
   table = new VTable({
     storeKey: 'files',
-    empty: 'Browse or crawl the target — every file and endpoint shows up here.',
+    empty: () => (rows.length ? es.noMatch() : es.idle('No files yet', 'Browse or crawl the target: every file and endpoint is listed here.', 'file')),
     rowHeight: 26,
     onSelect: selectFile,
     onContext: rowMenu,
@@ -154,6 +153,7 @@ export function init(el) {
   });
   const tableWrap = h('div', { class: 'card flog-list' }, table.el);
   panelEl = h('div', { class: 'card flog-panel' });
+  table.link(() => { if (!selected) renderPanel(); });
   root.append(h('div', { class: 'flog-page' }, toolbar, split([tableWrap, panelEl], { dir: 'h', key: 'files-h', initial: 0.58, min: 360 })));
   renderPanel();
   reload();

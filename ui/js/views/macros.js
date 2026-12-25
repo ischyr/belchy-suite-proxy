@@ -2,6 +2,7 @@
 // carry cookies and extracted values ({{csrf}}) between them, run the flow and inspect every
 // request/response. Intruder can run a macro every N requests (Session handling).
 import { h, toast, split, debounce, parseUrlTarget, toggleSwitch, contextMenu, formDialog, confirmDialog, statusClass, fmtBytes, esc, modal, toEditorText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -152,9 +153,7 @@ function renderRequests() {
   reqList.textContent = '';
   reqCount.textContent = macro.requests.length;
   if (!macro.requests.length) {
-    reqList.append(h('div', { class: 'mac-empty' },
-      h('div', { class: 'mac-empty-title' }, 'No requests yet'),
-      h('div', {}, 'Right-click a request in History, Repeater, Intercept or Intruder → ', h('b', {}, 'Send to Macros'), ', or click ', h('b', {}, 'New'), '.')));
+    reqList.append(es.note(es.idle('No requests yet', ['Right-click a request in History, Repeater, Intercept or Intruder › ', h('b', {}, 'Send to Macros'), ', or press ', h('b', {}, 'New'), '.'], 'macro'), 'sm'));
     return;
   }
   for (const r of macro.requests) {
@@ -200,10 +199,7 @@ function moveStep(i, dir) {
 function renderFlow() {
   flowList.textContent = '';
   if (!macro.steps.length) {
-    flowList.append(h('div', { class: 'mac-empty' },
-      h('div', { class: 'mac-empty-title' }, 'The flow is empty'),
-      h('div', {}, 'Add steps: each step sends one or more requests in order and can repeat. ',
-        'Example: step 1 = wrong login × 3, step 2 = valid login × 1, step 3 = wrong login × 3.')));
+    flowList.append(es.note(es.idle('The flow is empty', 'Each step sends one or more requests in order and can repeat. Example: step 1 = wrong login × 3, step 2 = valid login × 1, step 3 = wrong login × 3.'), 'sm'));
   }
   macro.steps.forEach((s, i) => {
     const chips = h('div', { class: 'mac-chips' });
@@ -317,7 +313,7 @@ function renderVars() {
   const r = reqById(selReq);
   renderHooks();
   varsList.textContent = '';
-  if (!r) return;
+  if (!r) return void varsList.append(es.note('No request selected', 'sm'));
   if (!r.extract.length) {
     varsList.append(h('div', { class: 'faint mac-vars-empty' },
       'No variables. Extract a value from this request\'s response (e.g. a CSRF token) and use it as ',
@@ -389,6 +385,7 @@ async function startRun() {
 function renderRun() {
   const running = run && !run.finished;
   runBtn.disabled = !!running;
+  table?.refreshEmpty();
   stopBtn.disabled = !running;
   resultsBadge.hidden = !run;
   resultsBadge.textContent = running ? 'running' : run ? String(run.rows.length) : '';
@@ -525,7 +522,8 @@ export function init(root) {
     },
   });
   edPane.headRight.append(h('div', { class: 'target target-sm' }, schemeSel, hostIn, portIn));
-  emptyEditor = h('div', { class: 'pane-empty' }, 'Select or add a request');
+  emptyEditor = h('div', { class: 'pane-empty' });
+  es.fillNote(emptyEditor, 'Select or add a request');
   edPane.el.querySelector('.pane-body').append(emptyEditor);
   varsList = h('div', { class: 'mac-vars' });
   const varsCard = h('div', { class: 'card mac-card' },
@@ -564,12 +562,13 @@ export function init(root) {
     ],
     sort: { key: 'idx', dir: 1 },
     storeKey: 'macro-results',
-    empty: 'Run the macro to see every request and response',
+    empty: () => (!run ? es.idle('Not started yet', 'Press Run macro. Every request and response is listed here.', 'macro') : run.finished ? es.done('No results', 'The run ended before any request was sent.') : es.busy()),
     onSelect: loadRow,
     rowClass: (r) => (r.error ? 'err' : ''),
   });
   reqView = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'mac-res-req', menu: (e) => viewerMenu(e, { pane: reqView, kind: 'request', target: () => rowTarget() }) });
-  respView = createMessagePane({ title: 'Response', empty: 'No response', storeKey: 'mac-res-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respView, kind: 'response', target: () => rowTarget() }) });
+  respView = createMessagePane({ title: 'Response', empty: 'No response', storeKey: 'mac-res-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respView, kind: 'response', request: () => reqView.text(), target: () => rowTarget() }) });
+  table.link(reqView, respView);
   const resultsCard = h('div', { class: 'card' },
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Run'), h('div', { class: 'progress' }, progressBar), progressText,
       h('div', { class: 'spacer' }), runError, sessionBtn),

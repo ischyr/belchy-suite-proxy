@@ -3,6 +3,7 @@
 // signatures) / mutual TLS, assertions, SOAP security probes, and test cases with property
 // transfers and data-driven loops. State lives in the project store (pstore key "soap").
 import { h, toast, split, modal, contextMenu, formDialog, confirmDialog, debounce, esc, copyText, store, save } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditor, createMessagePane } from '../editor.js';
 import { invoke } from '../api.js';
@@ -438,7 +439,7 @@ async function showExchange(id) {
 function renderMain() {
   mainEl.replaceChildren();
   const p = sel && proj(sel.pid);
-  if (!p) { mainEl.append(h('div', { class: 'sp-placeholder' }, data.projects.length ? 'Select an interface, operation or request.' : 'Operations, requests, probes and test cases of the imported WSDL open here.')); return; }
+  if (!p) { mainEl.append(es.note(data.projects.length ? 'Select an interface, operation or request' : es.idle('Nothing imported yet', 'Operations, requests, probes and test cases of the imported WSDL open here.', 'envelope'))); return; }
   if (sel.kind === 'project') return projectView(p);
   if (sel.kind === 'iface') return ifaceView(p, ifaceOf(p, sel.iface));
   if (sel.kind === 'request') { const r = reqOf(p, sel.rid); return r ? requestView(p, r) : projectView(p); }
@@ -551,7 +552,7 @@ function requestView(p, r) {
       op ? h('button', { class: 'btn ghost sm', title: 'Replace with the sample generated from the WSDL', onclick: async () => { if (await confirmDialog('Reset the request?', 'Replace this envelope with the sample generated from the WSDL.', { ok: 'Reset' })) { ed.value = op.request; r.xml = op.request; persist(); } } }, 'Reset') : null),
     h('div', { class: 'pane-body' }, ed.el));
   ed.textarea.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); } });
-  const respPane = createMessagePane({ title: 'Response', empty: 'Send the request to see the response', storeKey: 'soap-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response' }) });
+  const respPane = createMessagePane({ title: 'Response', empty: es.idle('Not sent yet', 'Press Send to see the response here.', 'send'), storeKey: 'soap-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response' }) });
   if (r.lastView) respPane.setMessage(r.lastView);
   // ---- bottom tabs
   let tab = store('soap.rtab', 'auth');
@@ -576,7 +577,7 @@ function requestView(p, r) {
     } else if (tab === 'probes') {
       drawProbes();
     } else {
-      const v = createMessagePane({ title: 'As sent (with WS-Security)', empty: 'Send once to see the exact request', storeKey: 'soap-sent' });
+      const v = createMessagePane({ title: 'As sent (with WS-Security)', empty: es.idle('Not sent yet', 'Send once to see the exact request.'), storeKey: 'soap-sent' });
       if (lastSent) v.setMessage(lastSent);
       panel.append(h('div', { class: 'sp-sentwrap' }, v.el));
     }

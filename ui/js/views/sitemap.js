@@ -1,5 +1,6 @@
 // Host → path tree built from history, with the matching requests on the right.
 import { h, split, throttle, store, save, hostLabel, toggleSwitch, toast } from '../util.js';
+import * as es from '../emptystate.js';
 import { icon } from '../icons.js';
 import { VTable } from '../vtable.js';
 import { state, on } from '../store.js';
@@ -7,7 +8,7 @@ import { inScope } from '../scopematch.js';
 import { historyColumns, rowClass, entryPanes, recentReq } from './history.js';
 import { noteView, registerKind, registerSource } from '../recent.js';
 import { entryShortcuts } from '../actions.js';
-import { entryMenu } from '../menus.js';
+import { rowsMenu, entriesItems } from '../menus.js';
 
 let treeEl, table, visible = false, dirty = true, refresh;
 let roots = new Map();
@@ -70,7 +71,7 @@ function renderTree() {
   };
   [...roots.values()].sort((a, b) => a.label.localeCompare(b.label)).forEach((n) => walk(n, 0));
   treeEl.textContent = '';
-  if (!roots.size) treeEl.append(h('div', { class: 'faint', style: { padding: '12px' } }, 'No hosts captured yet'));
+  if (!roots.size) treeEl.append(es.note(state.rows.length ? es.done('No host in scope', 'Turn off “In scope” to see every host.') : es.idle('No hosts yet', 'Browse the target through Belchy.', 'sitemap'), 'sm'));
   treeEl.append(frag);
 }
 
@@ -133,11 +134,13 @@ export function init(root) {
     columns: historyColumns().filter((c) => c.key !== 'host'),
     sort: { key: 'id', dir: -1 },
     storeKey: 'sitemap',
-    empty: 'Select a host or folder in the tree',
+    empty: () => (roots.size ? 'Select a host or folder in the tree' : es.idle('No requests yet', 'Every host you browse becomes a folder on the left; its requests are listed here.', 'history')),
     onSelect: (r) => { load(r.id); noteView('sitemap', recentReq(r)); },
-    onContext: (r, e) => entryMenu(r.id, e),
+    onContext: (r, e) => rowsMenu(table.selectedIds(), e),
     rowClass,
+    multi: true,
   });
+  table.link(reqPane, respPane);
   const right = split([h('div', { class: 'card' }, table.el), split([reqPane.el, respPane.el], { dir: 'h', key: 'sm-msg' })], { dir: 'v', key: 'sm-v', initial: 0.42 });
   root.append(split([treeCard, right], { dir: 'h', key: 'sm-h', initial: 0.26 }));
 
@@ -183,9 +186,11 @@ export function hide() {
 
 /** Ctrl+K palette: the selected history entry. */
 export function paletteContext() {
-  return table && table.selectedId != null ? { entryId: table.selectedId } : null;
+  if (!table || table.selectedId == null) return null;
+  const ids = table.selectedIds();
+  return ids.length > 1 ? { label: `${ids.length.toLocaleString()} selected requests`, where: 'Sitemap', items: () => entriesItems(ids) } : { entryId: table.selectedId };
 }
 
 export function onKey(e) {
-  entryShortcuts(e, table.selectedId);
+  entryShortcuts(e, table.selectedIds());
 }

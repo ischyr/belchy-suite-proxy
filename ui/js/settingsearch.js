@@ -10,6 +10,7 @@ const ALSO = [
   [/proxy listener/i, 'listen interface address bind localhost 127.0.0.1 0.0.0.0 phone mobile device'],
   [/› port$/i, 'listener 8080 proxy port'],
   [/appearance/i, 'theme dark light mode colour color night'],
+  [/text size/i, 'font zoom bigger smaller larger readable'],
   [/throttle/i, 'rate limit speed slow delay requests per second rps waf'],
   [/ca certificate/i, 'https tls ssl root trust install export mitm'],
   [/client certificates/i, 'mtls smartcard smart card usb token pkcs11 pkcs12 p12 pfx pin safenet'],

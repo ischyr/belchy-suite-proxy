@@ -73,6 +73,12 @@
 <td><b>Building a macro.</b> Each request can run a custom action before it is sent and after its response.</td>
 </tr>
 <tr>
+<td colspan="2"><img src="assets/screenshots/known-cves.png" alt="Known CVEs: products and versions seen in traffic with their vulnerabilities"></td>
+</tr>
+<tr>
+<td colspan="2"><b>Known CVEs.</b> Product versions seen in headers, error pages and scripts, matched against a CVE list stored offline. It marks what is exploited in the wild or has a public exploit, and the AI can judge which ones apply here.</td>
+</tr>
+<tr>
 <td width="50%"><img src="assets/screenshots/jobs.png" alt="The Jobs list with running, paused and finished runs"></td>
 <td width="50%"><img src="assets/screenshots/sidebar.png" alt="Customizing the sidebar"></td>
 </tr>
@@ -186,7 +192,7 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | Tool | What it does |
 | --- | --- |
 | **Dashboard** | Traffic, findings by severity, attack surface, testing coverage and running jobs. Live audit queues new in-scope requests for the checks. |
-| **HTTP History** | Every request and response, filterable by text, scope, status and static assets. Pretty, Raw, Hex and Render views (live or sandboxed); gzip, deflate, brotli and chunked bodies are decoded. Import Burp XML and HAR. |
+| **HTTP History** | Every request and response, filterable by text, scope, status and static assets. Pretty, Raw, Hex and Render views (live or sandboxed); gzip, deflate, brotli and chunked bodies are decoded. Select several rows with Ctrl or Shift to send, highlight, comment on, pin or delete them together. Import Burp XML and HAR. |
 | **Intercept** | Hold requests (and responses), edit them, Forward or Drop. Content-Length is fixed for you. Match & Replace rewrites traffic on the fly. |
 | **Sitemap / Scope** | Host and path tree, with include/exclude globs such as `*.example.com` and `!cdn.example.com`. |
 | **Parameters** | Every input seen in your traffic, with types, values, endpoints and what makes it interesting. |
@@ -196,8 +202,8 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 
 | Tool | What it does |
 | --- | --- |
-| **Repeater** | Tabbed editor with per-tab history, HTTP/1.1 and HTTP/2, the Inspector, **custom actions**, and Burp-style tab groups sent in sequence or in parallel (single-packet attack) for race conditions. |
-| **Intruder** | Four attack types, concurrency, throttling and retries, grep match / extract, filters with **NOT** search, session-handling macros and a CAPTCHA pause. Attacks can open in their own window. |
+| **Repeater** | Tabbed editor with per-tab history, find and replace (Ctrl+H, with regular expressions), adjustable text size (Ctrl + mouse wheel), HTTP/1.1 and HTTP/2, the Inspector, **custom actions**, and Burp-style tab groups sent in sequence or in parallel (single-packet attack) for race conditions. |
+| **Intruder** | Four attack types, concurrency, throttling and retries, grep match / extract, filters with **NOT** search, session-handling macros and a CAPTCHA pause. Attacks can open in their own window. The **Payload helper** turns a filter described in words ("quotes are escaped, 40 characters maximum") into payloads that fit. |
 | **Fuzzer** | Fuzz a request with payloads for a chosen vulnerability class, against a baseline. |
 | **Macros** | Request flows with repeats, a cookie jar, extracted variables and before/after scripts. They run on their own or between Intruder requests. |
 | **Bypasser** | Path and header tricks to get past a 401 / 403. |
@@ -210,12 +216,13 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | Tool | What it does |
 | --- | --- |
 | **Checks & Issues** | Passive and active checks written in YAML (injection, smuggling, CORS, headers, secrets and more), with every finding and its evidence. |
+| **Known CVEs** | Matches product versions seen in traffic against a CVE list stored offline, shows which are exploited in the wild or have a public exploit, and lets the AI judge which ones apply. |
 | **Nuclei** | Native runner for community or custom Nuclei HTTP templates; matches become issues. |
 | **Access control** | Replays traffic as other users to find broken access control. |
 | **CORS / Rate limit** | Origin-reflection matrix with classified results; does an endpoint limit repeated requests, and can the limit be bypassed? |
 | **Testing checklist** | OWASP WSTG and Top 10 for the project; tick what you tested. |
 
-**Utilities:** Decoder (chained encodings and hashes), Comparer (line and word diff), Organizer (parked requests with notes), Wordlists, sandboxed JavaScript **Extensions** with a built-in catalogue, Hackvertor-style `<@base64>…<@/base64>` tags, an out-of-band listener for `{{oob}}`, and an AI **Assistant** that can explain traffic or enumerate a target while you watch.
+**Utilities:** Decoder (chained encodings and hashes), Comparer (line and word diff), Organizer (parked requests with notes), Wordlists, sandboxed JavaScript **Extensions** with a built-in catalogue, Hackvertor-style `<@base64>…<@/base64>` tags, an out-of-band listener for `{{oob}}`, and an AI **Assistant** that can explain traffic or enumerate a target while you watch. Select a strange error in any message and press `Alt+E`: Belchy says what it means, which technology is likely behind it and three things to try next, with session values hidden from the model. The **Payload helper** takes a filter in your own words (“quotes are escaped, 40 characters maximum”) and returns payloads that Belchy has checked against it, ready for Intruder.
 
 ## Custom actions
 
@@ -307,6 +314,7 @@ src-tauri/src/
   scripts.rs      custom actions library + the bridge that runs macro scripts in the UI
   checks.rs       YAML checks (passive + active) and issues;  liveaudit.rs feeds them
   nuclei.rs       native Nuclei template runner
+  cvescan.rs      known vulnerabilities by version: versions.rs reads them, cvedb.rs is the offline CVE list (examples/cvepack.rs builds it)
   captcha.rs      challenge detection and the CAPTCHA pause
   race.rs         group sends: sequence, single connection, single-packet attack
   authz.rs, bypass.rs, ratelimit.rs, soap.rs, vault.rs, params.rs, jsrecon.rs, oob.rs …  the other tools

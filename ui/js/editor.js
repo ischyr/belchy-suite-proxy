@@ -2,9 +2,13 @@
 // search-marks layer and a line-number gutter. Fast and dependency-free.
 import { h, esc, debounce, fmtBytes, toEditorText, contextMenu, findReflections } from './util.js';
 import { icon } from './icons.js';
+import { fillNote, idle, busy } from './emptystate.js';
 import { highlightHttp, highlightMarkers, highlightCode, LANGS, detectLang } from './highlight.js';
 import { createJwtEditor, findJwt } from './jwteditor.js';
 import { invoke, schemeUrl } from './api.js';
+import { featureOn } from './edition.js';
+import { openFindBar, expandReplacement } from './findbar.js';
+import { trackEditor, textLine, textSizeItems } from './textsize.js';
 
 // characters coloured per message; anything after this is shown as plain text
 // (kept below the highlighter's body limit so the coloured part includes the body)
@@ -79,6 +83,20 @@ const PLAIN_LINE = 50_000;
 const FOLD_MSG_MIN = 64 * 1024;
 const FOLD_MIN = 16 * 1024;
 const BLOB_RE = /\{\{blob:(\d+) · [^{}\n]*\}\}/g;
+
+// textarea → its message menu, so Alt+E can ask the same menu to explain (explainblock.js)
+const menuByTa = new WeakMap();
+export const editorMenuOf = (ta) => menuByTa.get(ta) || null;
+
+// Ctrl+H without the cursor in an editor: the page's (first) editable request
+const edByEl = new WeakMap();
+addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'h') return;
+  e.preventDefault();
+  if (document.querySelector('.modal-overlay')) return;
+  const el = [...document.querySelectorAll('.ed')].find((x) => edByEl.has(x) && !edByEl.get(x).textarea.readOnly && x.getClientRects().length && (!x.checkVisibility || x.checkVisibility()));
+  if (el) edByEl.get(el).openFind({ replace: true });
+});
 
 function looksBinary(s) {
   const n = Math.min(s.length, 8192);
@@ -249,11 +267,14 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
   // reflection highlights: [pos, len, label] ranges where a request value is echoed back
   let reflRanges = [];
   const valueListeners = [];
+  const searchListeners = [];
   // big texts: line offsets, the rendered window of lines, measured line height
   let starts = [0];
   let virt = false;
   let longLine = false;
   let win = null;
+  let winLine = 0; // line height the window was drawn with
+  let topLine = textLine();
   // folded parts: id → content (see FOLD_MSG_MIN)
   const blobs = new Map();
   let blobSeq = 0;
@@ -348,7 +369,8 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
   /** Big texts: the layers hold only the lines around the viewport, below a spacer. */
   function renderWindow(force) {
     const [vf, vl] = visibleLines();
-    if (!force && win && vf >= win[0] + 10 && vl <= win[1] - 10) return; // still well inside
+    if (!force && win && winLine === textLine() && vf >= win[0] + 10 && vl <= win[1] - 10) return; // still well inside
+    winLine = textLine();
     const v = ta.value;
     const first = Math.max(0, vf - BUF_LINES);
     const last = Math.min(starts.length - 1, vl + BUF_LINES);
@@ -402,6 +424,25 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
 
   // re-render when the global "show line endings" toggle flips
   onEolChange(schedule, el);
+
+  // a new text size: the same line stays at the top; big texts redraw their window of lines
+  let wasShown = false;
+  trackEditor({
+    visible: () => el.getClientRects().length > 0 && (!el.checkVisibility || el.checkVisibility()),
+    gone: () => { if (el.isConnected) wasShown = true; return wasShown && !el.isConnected; },
+    top: () => ta.scrollTop,
+    resized(top) {
+      const line = textLine();
+      if (line === topLine) return;
+      const old = topLine;
+      topLine = line;
+      if (top === null && !virt) return; // on another page: the style sheet did it all
+      const y = top ?? ta.scrollTop;
+      if (y > 0) ta.scrollTop = Math.max(0, 10 + ((y - 10) * line) / old);
+      if (virt) renderWindow(true);
+      sync();
+    },
+  });
 
   // The highlight / search-mark layers and the gutter follow the textarea by *scroll position*,
   // not CSS transforms: transformed (GPU-composited) text lands on half pixels at 125%/150%
@@ -472,7 +513,7 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     if (search.regex) {
       let re;
       try {
-        re = new RegExp(t, search.caseSensitive ? 'g' : 'gi');
+        re = new RegExp(t, search.caseSensitive ? 'gm' : 'gim');
       } catch {
         search.error = 'Invalid regex';
         return;
@@ -525,6 +566,11 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     onInput && onInput(expand(ta.value));
   });
   ta.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[fh]$/i.test(e.key)) {
+      e.preventDefault();
+      api.openFind({ replace: e.key.toLowerCase() === 'h' });
+      return;
+    }
     if (e.key === 'Tab' && !ta.readOnly && !e.ctrlKey) {
       e.preventDefault();
       document.execCommand('insertText', false, '\t');
@@ -604,9 +650,96 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     }
   });
 
+  /** One edit through the browser's editing pipeline, so a single Ctrl+Z takes it back. */
+  function put(start, end, text) {
+    const want = ta.value.slice(0, start) + text + ta.value.slice(end);
+    const { scrollTop, scrollLeft } = ta;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(start, end);
+    api.rawInsert = true; // not typing: "URL-encode as you type" stays out of it
+    try {
+      if (!(text ? document.execCommand('insertText', false, text) : document.execCommand('delete')) || ta.value !== want) {
+        ta.value = want; // the window has no focus
+        ta.dispatchEvent(new Event('input'));
+      }
+    } finally {
+      api.rawInsert = false;
+    }
+    ta.scrollTop = scrollTop;
+    ta.scrollLeft = scrollLeft;
+  }
+
+  /** Every match as [start, end, replacement], without the 10,000 limit of the highlights. */
+  function replacements(repl) {
+    const v = ta.value;
+    const out = [];
+    if (!search.term || search.error) return out;
+    if (search.regex) {
+      const re = new RegExp(search.term, search.caseSensitive ? 'gm' : 'gim');
+      let m;
+      while ((m = re.exec(v))) {
+        if (!m[0].length) re.lastIndex++;
+        else out.push([m.index, m.index + m[0].length, expandReplacement(repl, m)]);
+      }
+    } else {
+      const hay = search.caseSensitive ? v : v.toLowerCase();
+      const needle = search.caseSensitive ? search.term : search.term.toLowerCase();
+      for (let i = hay.indexOf(needle); i !== -1; i = hay.indexOf(needle, i + needle.length)) out.push([i, i + needle.length, repl]);
+    }
+    return out;
+  }
+
   const api = {
     el,
     textarea: ta,
+    /** set by the pane that has its own search field: { focus(term) → false when it isn't visible } */
+    footSearch: null,
+    /** Ctrl+F: the pane's search field, or the find bar. Ctrl+H: the bar with the replace row. */
+    openFind({ replace = false } = {}) {
+      if (!replace || ta.readOnly) {
+        const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+        if (!el.classList.contains('has-find') && api.footSearch?.focus(sel.length <= 300 && !sel.includes('\n') ? sel : '')) return;
+      }
+      openFindBar(api, { replace });
+    },
+    onSearch: (fn) => searchListeners.push(fn),
+    /** Replaces the current match and moves to the next: 1, 0 (nothing to do) or 'folded'. */
+    replaceMatch(repl) {
+      const hit = search.hits[search.cur];
+      if (ta.readOnly || !hit) return 0;
+      if (tokenRanges().some(([a, b]) => hit[0] < b && hit[0] + hit[1] > a)) {
+        api.nextMatch(1);
+        return 'folded';
+      }
+      const r = replacements(repl).find((x) => x[0] === hit[0]);
+      if (!r) return 0;
+      put(r[0], r[1], r[2]);
+      const next = search.hits.findIndex((x) => x[0] >= r[0] + r[2].length);
+      search.cur = search.hits.length ? Math.max(0, next) : -1;
+      renderMarks();
+      if (search.cur >= 0) scrollToPos(search.hits[search.cur][0]);
+      return 1;
+    },
+    /** Replaces every match in one step. Folded parts are left alone. */
+    replaceMatches(repl) {
+      if (ta.readOnly) return { done: 0, folded: 0 };
+      const toks = tokenRanges();
+      const found = replacements(repl);
+      const list = found.filter(([s, e]) => !toks.some(([a, b]) => s < b && e > a));
+      if (list.length) {
+        const v = ta.value;
+        const from = list[0][0];
+        const to = list[list.length - 1][1];
+        const out = [];
+        let last = from;
+        for (const [s, e, t] of list) {
+          out.push(v.slice(last, s), t);
+          last = e;
+        }
+        put(from, to, out.join(''));
+      }
+      return { done: list.length, folded: found.length - list.length };
+    },
     /** the full text (folded parts expanded) */
     get value() {
       return expand(ta.value);
@@ -648,15 +781,17 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     refresh: schedule,
     focus: () => ta.focus(),
     /** opts: { regex, caseSensitive, scroll (default true) } */
-    setSearch(term, { regex, caseSensitive, scroll = true } = {}) {
+    setSearch(term, { regex, caseSensitive, scroll = true, from = null } = {}) {
       search.term = term || '';
       if (regex !== undefined) search.regex = !!regex;
       if (caseSensitive !== undefined) search.caseSensitive = !!caseSensitive;
       search.cur = 0;
       computeHits();
       if (!search.hits.length) search.cur = -1;
+      else if (from) search.cur = Math.max(0, search.hits.findIndex((x) => x[0] >= from)); // the next one from the cursor
       renderMarks();
-      if (scroll && search.cur >= 0) scrollToPos(search.hits[0][0]);
+      if (scroll && search.cur >= 0) scrollToPos(search.hits[search.cur][0]);
+      for (const fn of searchListeners) fn(search);
       return search.hits.length;
     },
     nextMatch(dir = 1) {
@@ -666,7 +801,7 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
       renderMarks();
       scrollToPos(search.hits[search.cur][0]);
     },
-    searchState: () => ({ total: search.hits.length, cur: search.cur, error: search.error }),
+    searchState: () => ({ term: search.term, regex: search.regex, caseSensitive: search.caseSensitive, total: search.hits.length, cur: search.cur, error: search.error }),
     /** highlight [pos, len, label] ranges (displayValue positions) where request input is echoed */
     setReflections(ranges) {
       reflRanges = (ranges || []).slice().sort((a, b) => a[0] - b[0]);
@@ -689,7 +824,9 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
       }
       ta.focus();
       ta.setSelectionRange(start, end);
+      api.rawInsert = true;
       document.execCommand('insertText', false, t);
+      api.rawInsert = false;
     },
     /** Replaces the whole text but keeps undo history. */
     setValueUndoable(v) {
@@ -712,6 +849,7 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
       ta.setSelectionRange(0, 0);
     },
     onContextMenu(fn) {
+      menuByTa.set(ta, fn);
       ta.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -726,6 +864,7 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
       document.execCommand('insertText', false, open + ta.value.slice(s, e) + close);
     },
   };
+  edByEl.set(el, api);
   return api;
 }
 
@@ -767,7 +906,7 @@ function searchBox(ed, key) {
     show();
   };
 
-  const gear = h('button', { class: 'search-btn', title: 'Search settings', html: icon('settings') });
+  const gear = h('button', { class: 'search-btn', title: 'Search settings, text size', html: icon('settings') });
   gear.addEventListener('click', () => {
     const r = gear.getBoundingClientRect();
     const toggle = (k) => () => {
@@ -780,6 +919,9 @@ function searchBox(ed, key) {
       { label: 'Case sensitive', checked: opts.caseSensitive, action: toggle('caseSensitive') },
       { label: 'Regex', checked: opts.regex, action: toggle('regex') },
       { label: 'Auto-scroll to match when text changes', checked: opts.autoScroll, action: toggle('autoScroll') },
+      ...(ed.textarea.readOnly ? [] : [{ sep: true }, { label: 'Find and replace…', hint: 'Ctrl+H', action: () => ed.openFind({ replace: true }) }]),
+      { sep: true },
+      ...textSizeItems(ed.el),
     ]);
   });
   const prev = h('button', { class: 'search-btn', title: 'Previous match (Shift+Enter)', html: icon('left'), onclick: () => step(-1) });
@@ -800,6 +942,9 @@ function searchBox(ed, key) {
     } else if (e.key === 'Escape') {
       input.value = '';
       update();
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'h' && !ed.textarea.readOnly) {
+      e.preventDefault();
+      ed.openFind({ replace: true });
     }
   });
   const field = h('div', { class: 'search', html: icon('search') });
@@ -810,6 +955,25 @@ function searchBox(ed, key) {
   ed.onValueSet(() => {
     if (input.value) update(opts.autoScroll);
   });
+  // the find-and-replace bar and this field are one search
+  ed.onSearch((s) => {
+    if (document.activeElement !== input && input.value !== s.term) input.value = s.term;
+    opts.regex = s.regex;
+    opts.caseSensitive = s.caseSensitive;
+    show();
+  });
+  ed.footSearch = {
+    focus(term) {
+      if (!input.offsetWidth || el.classList.contains('search-off')) return false;
+      if (term) {
+        input.value = opts.regex ? term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : term;
+        update(false);
+      }
+      input.focus();
+      input.select();
+      return true;
+    },
+  };
   // typing in an editable pane → keep the counter right without jumping around
   ed.textarea.addEventListener('input', () => input.value && show());
   return {
@@ -964,12 +1128,25 @@ function createRenderView() {
 }
 
 /** Read-only message viewer with Pretty / Raw / Hex (and, for responses, Render) modes and search. */
-export function createMessagePane({ title = '', empty = 'Nothing selected', defaultMode = 'pretty', storeKey = null, menu = null, renderable = false } = {}) {
+export function createMessagePane({ title = '', empty = 'Nothing selected', waiting = null, defaultMode = 'pretty', storeKey = null, menu = null, renderable = false } = {}) {
   const ed = createEditor({ readOnly: true });
   if (menu) ed.onContextMenu((e) => menu(e));
   const titleEl = h('div', { class: 'pane-title' }, title);
   const metaEl = h('div', { class: 'pane-meta' });
-  const emptyEl = h('div', { class: 'pane-empty' }, empty);
+  const emptyEl = h('div', { class: 'pane-empty' });
+  let emptyText = empty;
+  let emptyError = false;
+  let waitState = null; // 'idle' / 'busy' while the table this pane follows has no rows
+  function showEmpty() {
+    // a message set for this very moment (an error, "Loading…") wins over the general state
+    const general = !emptyError && (emptyText === empty || emptyText === '');
+    const wait = !general || !waitState ? null
+      : waitState === 'busy' ? busy('', 'Waiting for the first result…')
+        : waitState === 'idle' ? idle(waiting || (/response/i.test(title) ? 'No response yet' : 'Nothing sent yet')) : null;
+    fillNote(emptyEl, wait || emptyText || empty);
+    emptyEl.classList.toggle('error', emptyError);
+  }
+  showEmpty();
   const search = searchBox(ed, storeKey);
   const modes = renderable ? ['pretty', 'raw', 'hex', 'render'] : ['pretty', 'raw', 'hex'];
   let mode = (storeKey && localStorage.getItem('belchy.mode.' + storeKey)) || defaultMode;
@@ -1022,6 +1199,7 @@ export function createMessagePane({ title = '', empty = 'Nothing selected', defa
   const rawWarn = h('div', { class: 'raw-warn', hidden: true });
   // Reflections: highlight where this request's input is echoed back in the response
   let reflectReq = null;
+  let answers = null; // the request the shown response answers, when the page said so
   let reflectOn = true;
   const reflBtn = h('button', {
     class: 'refl-toggle on',
@@ -1029,13 +1207,26 @@ export function createMessagePane({ title = '', empty = 'Nothing selected', defa
     title: 'Highlight where request input (query / body / cookie values) is reflected in this response',
     onclick: () => { reflectOn = !reflectOn; reflBtn.classList.toggle('on', reflectOn); applyReflections(); },
   });
+  // Explain: offered while text is selected, and on server errors
+  const xpBtn = h('button', { class: 'refl-toggle xp-btn', hidden: true, title: 'What it means, the likely technology and three things to try next (Alt+E)' }, h('span', { html: icon('spark') }), 'Explain');
+  if (menu) {
+    xpBtn.addEventListener('mousedown', (e) => e.preventDefault()); // keeps the selection
+    xpBtn.addEventListener('click', () => menu({ explain: true, anchor: el.getBoundingClientRect() }));
+    const later = () => setTimeout(syncExplain, 0);
+    for (const ev of ['select', 'mouseup', 'keyup']) ed.textarea.addEventListener(ev, later);
+  }
+  function syncExplain() {
+    const selected = ed.textarea.selectionStart !== ed.textarea.selectionEnd && (mode === 'pretty' || mode === 'raw');
+    const failed = current && /^HTTP\/[\d.]+ 5\d\d/.test(current.raw.slice(0, 16));
+    xpBtn.hidden = !menu || !current || !(selected || failed) || !featureOn('assistant');
+  }
   const body = h('div', { class: 'pane-body' }, ed.el, renderView && renderView.el, jwtBox, rawWarn, emptyEl);
   const el = h(
     'div',
     { class: 'pane' },
     h('div', { class: 'pane-head' }, titleEl, h('div', { class: 'spacer' }), metaEl),
     body,
-    h('div', { class: 'pane-foot' }, search.el, extra, h('div', { class: 'spacer' }), reflBtn, langWrap, seg),
+    h('div', { class: 'pane-foot' }, search.el, extra, h('div', { class: 'spacer' }), xpBtn, reflBtn, langWrap, seg),
   );
 
   function applyReflections() {
@@ -1063,6 +1254,11 @@ export function createMessagePane({ title = '', empty = 'Nothing selected', defa
   }
 
   function render() {
+    renderMode();
+    syncExplain();
+  }
+
+  function renderMode() {
     seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.m === mode));
     reflBtn.hidden = true;
     const rendering = mode === 'render' && !!renderView;
@@ -1141,6 +1337,7 @@ export function createMessagePane({ title = '', empty = 'Nothing selected', defa
       current = view || null;
       currentUrl = url;
       if (reflectFrom !== undefined) reflectReq = reflectFrom || null;
+      answers = reflectFrom || null;
       if (t !== undefined) titleEl.textContent = t;
       metaEl.textContent = '';
       if (meta) metaEl.append(meta);
@@ -1155,15 +1352,24 @@ export function createMessagePane({ title = '', empty = 'Nothing selected', defa
     },
     setEmpty(text, isError = false) {
       current = null;
-      emptyEl.textContent = text;
-      emptyEl.classList.toggle('error', isError);
+      emptyText = text;
+      emptyError = isError;
+      showEmpty();
       metaEl.textContent = '';
       render();
+    },
+    /** The table this pane follows has no rows: 'idle' (nothing sent), 'busy' (running), or null. */
+    setWaiting(state) {
+      waitState = state;
+      showEmpty();
     },
     setTitle(t) {
       titleEl.textContent = t;
     },
     current: () => current,
+    mode: () => mode,
+    /** the request the shown response answers (null when the page didn't say) */
+    requestText: () => answers,
     text: () => (current ? toEditorText(current.raw) : ''),
   };
 }

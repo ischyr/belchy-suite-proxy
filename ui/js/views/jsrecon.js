@@ -3,6 +3,7 @@
 // their guards, GraphQL operations, feature flags, secrets and the files they came from — source
 // maps and lazy chunks included. "Never requested" is what the UI hides; probe it, or send it on.
 import { h, toast, debounce, contextMenu, confirmDialog, modal, esc, copyText, split, store, save, fmtBytes } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { VTable } from '../vtable.js';
@@ -79,12 +80,19 @@ function rowsFor(t) {
   }
 }
 
+/** The note of an empty tab: nothing captured yet / nothing found / all filtered out. */
+function none(k, title, hint, icon) {
+  if (data && data[k].length) return es.noMatch();
+  if (rescanning || busy.fetching) return es.busy('', 'Analysing…');
+  return data && data.files.length ? es.done(title, hint, icon) : es.idle('Nothing analysed yet', 'Browse the target: its JavaScript is analysed as it loads. Already have traffic? Press Analyze History.', 'search');
+}
+
 function makeTables() {
   const common = { rowHeight: 26, onSelect: (r) => select(r), onContext: (r, e) => rowMenu(r, e) };
   tables.endpoints = new VTable({
     ...common,
     storeKey: 'ja-endpoints',
-    empty: 'Browse the target — every API call its JavaScript can make appears here. Already have traffic? Analyze History.',
+    empty: () => none('endpoints', 'No API calls found', 'The scripts seen so far make no calls Belchy recognises.', 'search'),
     onActivate: (r) => send(r, 'repeater'),
     sort: { key: 'score', dir: -1 },
     rowClass: (r) => (r.status === 'never' ? 'ja-row-never' : ''),
@@ -103,7 +111,7 @@ function makeTables() {
   tables.routes = new VTable({
     ...common,
     storeKey: 'ja-routes',
-    empty: 'No client-side routes yet (React Router, Vue Router, Angular, Next.js).',
+    empty: () => none('routes', 'No client-side routes found', 'React Router, Vue Router, Angular and Next.js routes are listed here.', 'search'),
     onActivate: (r) => openRoute(r),
     sort: { key: 'score', dir: -1 },
     columns: [
@@ -120,7 +128,7 @@ function makeTables() {
   tables.gql = new VTable({
     ...common,
     storeKey: 'ja-gql',
-    empty: 'No GraphQL operations found in the JavaScript.',
+    empty: () => none('gql', 'No GraphQL operations found', 'Queries and mutations written in the JavaScript are listed here.', 'search'),
     onActivate: (r) => send(r, 'repeater'),
     sort: { key: 'score', dir: -1 },
     columns: [
@@ -139,7 +147,7 @@ function makeTables() {
   tables.flags = new VTable({
     ...common,
     storeKey: 'ja-flags',
-    empty: 'No feature flags found.',
+    empty: () => none('flags', 'No feature flags found', '', 'search'),
     sort: { key: 'name', dir: 1 },
     columns: [
       { key: 'name', label: 'Flag', width: 260, html: (r) => `<span class="mono">${esc(r.name)}</span>` },
@@ -153,7 +161,7 @@ function makeTables() {
   tables.secrets = new VTable({
     ...common,
     storeKey: 'ja-secrets',
-    empty: 'No secrets found in JavaScript yet.',
+    empty: () => none('secrets', 'No secrets found', 'API keys and tokens written in the JavaScript are listed here.', 'search'),
     columns: [
       { key: 'kind', label: 'Kind', width: 170 },
       { key: 'value', label: 'Value', width: 420, html: (r) => `<span class="mono ja-secret">${esc(r.value)}</span>`, title: (r) => r.value },
@@ -164,7 +172,7 @@ function makeTables() {
   tables.files = new VTable({
     ...common,
     storeKey: 'ja-files',
-    empty: 'Scripts, source maps and lazy chunks appear here as they are analysed.',
+    empty: () => none('files', 'No files yet', '', 'search'),
     sort: { key: 'found', dir: -1 },
     columns: [
       { key: 'state', label: 'State', width: 110, html: (r) => `<span class="ja-fs ${r.state === 'analysed' || r.state === 'fetched' ? 'ja-fs-ok' : r.state === 'not fetched' || r.state === 'fetching' ? 'ja-fs-todo' : ''}" title="${esc(r.state)}">${esc(r.state)}</span>` },
@@ -411,7 +419,7 @@ async function renderFileOrSecret(r) {
     codeEl.textContent = list.join('\n');
     addFacts(fact('Original files', `${list.length}${r.skipped ? ` analysed · ${r.skipped} library files skipped` : ''}`));
   } else codeEl.hidden = true;
-  reqPane.setEmpty('');
+  reqPane.setEmpty(r.kind === 'map' ? 'The original files are listed above' : 'No request to show for a file');
 }
 
 // ---- actions ---------------------------------------------------------------------------------
@@ -580,10 +588,11 @@ export function init(el) {
   factsEl = h('div', { class: 'ja-facts' });
   codeEl = h('pre', { class: 'ja-code', hidden: true });
   actsEl = h('div', { class: 'ja-acts' });
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select an item to see the code it came from and the request it makes', storeKey: 'ja-req', renderable: true, menu: (e) => viewerMenu(e, { pane: reqPane, kind: side === 'probe' ? 'response' : 'request', target: () => (detail ? detail.target : null) }) });
+  reqPane = createMessagePane({ title: 'Request', waiting: 'Nothing to show yet', empty: 'Select an item to see the code it came from and the request it makes', storeKey: 'ja-req', renderable: true, menu: (e) => viewerMenu(e, { pane: reqPane, kind: side === 'probe' ? 'response' : 'request', target: () => (detail ? detail.target : null) }) });
   msgSeg = h('div', { class: 'seg ja-side', hidden: true },
     h('button', { 'data-m': 'request', class: 'on', onclick: () => { side = 'request'; showSide(); } }, 'Request'),
     h('button', { 'data-m': 'probe', onclick: () => { side = 'probe'; showSide(); } }, 'Probe response'));
+  for (const t of Object.values(tables)) t.link((s) => { if (tables[tab] === t) reqPane.setWaiting(s === 'busy' ? 'idle' : s); });
   const ph = reqPane.el.querySelector('.pane-head');
   if (ph) ph.append(msgSeg);
   detailEl = h('div', { class: 'card ja-detail empty' }, factsEl, codeEl, actsEl, reqPane.el);

@@ -4,6 +4,7 @@
 // (new in-scope endpoints seen by the proxy) or by hand: right-click a request › AI scan.
 // Left: scanned endpoints. Right: the selected endpoint's plan, results, observations, follow-ups.
 import { h, toast, split, esc, toggleSwitch, confirmDialog, contextMenu, toEditorText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { emit, on } from '../store.js';
@@ -101,7 +102,7 @@ function renderList() {
   const q = filter.trim().toLowerCase();
   const shown = q ? rows.filter((r) => `${r.method} ${r.url} ${r.summary} ${r.owasp.join(' ')} ${r.state}`.toLowerCase().includes(q)) : rows;
   if (!shown.length) {
-    listEl.append(h('div', { class: 'mac-empty' }, rows.length ? 'Nothing matches.' : 'Nothing scanned yet.'));
+    listEl.append(es.note(rows.length ? es.noMatch('') : 'Nothing scanned yet', 'sm'));
     return;
   }
   for (const r of shown) {
@@ -286,9 +287,9 @@ export function init(root) {
   bodyEl = h('div', { class: 'as-body' });
   mainEl = h('div', { class: 'card as-main' }, headEl, bodyEl);
   emptyEl = h('div', { class: 'card ap-empty as-empty' },
-    h('div', {},
+    es.note(es.idle('Not started yet', [
       h('p', {}, 'The AI scan looks at each in-scope request, decides what is worth checking (OWASP Top 10) and checks it. Each test runs as an Autopilot run in safe mode, within a request budget, and an issue is raised only when the proof replays.'),
-      h('p', {}, 'Turn on ', h('b', {}, 'Auto-scan'), ' to scan new in-scope endpoints as you browse (GET only unless you allow more; logout, payment and delete-like paths are skipped), or right-click any request › ', h('b', {}, 'AI scan this request'), '.')));
+      h('p', {}, 'Turn on ', h('b', {}, 'Auto-scan'), ' to scan new in-scope endpoints as you browse (GET only unless you allow more; logout, payment and delete-like paths are skipped), or right-click any request › ', h('b', {}, 'AI scan this request'), '.')], 'spark')));
   root.append(h('div', { class: 'as-page' }, barEl, split([left, h('div', { class: 'as-right' }, emptyEl, mainEl)], { dir: 'h', key: 'as-h', initial: 0.3 })));
   renderItem();
 

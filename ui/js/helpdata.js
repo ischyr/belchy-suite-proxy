@@ -34,8 +34,8 @@ export const PAGES = {
     group: 'Capture',
     summary: 'Every request and response that went through the proxy, with Pretty, Raw, Hex and Render views. The starting point for everything else.',
     steps: ['Browse the target through Belchy (Browser button, the Firefox extension or your own proxy settings).', 'Filter with the filter language — status:5xx host:api method:POST param:id after:10:00 -static — or plain text; Tab completes keys, hosts and parameter names, ? shows the syntax.', 'Save a filter as a view (Errors, Auth flow, Uploads… come built in) and switch with one click or Ctrl+1…9; each view shows how many requests it matches.', 'Select a row to read the request and response; right-click for every “Send to …” action.', 'Highlight or comment rows you want to come back to — or star them: pinned requests stay in a strip above the table whatever the filters, and are kept with the project.'],
-    tips: ['Pin with the ☆ column, Ctrl+B or right-click › Pin to the top of History (also in Sitemap and Ctrl+K). Click a pinned row to open it, drag to reorder, click the strip’s title to fold it.', 'Deleting or clearing moves requests to the Trash: Undo in the toast, Ctrl+Z for the latest, or Trash in the toolbar.', 'Import Burp XML or HAR files to analyse traffic captured elsewhere.', '“Use session for account” (right-click) saves a request’s cookies as a test account’s session for the Auth matrix.', 'Sending to a tool does not switch pages: the tool flashes in the dock.', 'Right-click › Generate CSRF PoC… builds the attacker page (auto-submitting form, text/plain JSON trick or fetch), shows what would stop it — SameSite cookies from History, custom headers, tokens — and Test in browser opens it from http://belchy/, a cross-site origin.', 'Right-click › Clickjacking PoC… checks whether the page can be framed (X-Frame-Options, CSP frame-ancestors, frame-busting scripts, and whether SameSite lets the session into the frame) and builds the transparent-frame PoC; Right-click › Open redirect tester… sends 30+ redirect payloads into one parameter and shows where the browser would land, following redirects on the site.'],
-    keys: [['Ctrl+R', 'Send to Repeater'], ['Ctrl+I', 'Send to Intruder'], ['Ctrl+B', 'Pin / unpin'], ['Ctrl+1…9 / Ctrl+0', 'Saved view / everything'], ['Del', 'Delete the selected item']],
+    tips: ['Several at once: Ctrl+click adds a row, Shift+click or Shift+arrows select a range, Ctrl+A takes everything the filter shows. Send, highlight, comment, pin or delete them together from the bar that replaces the views, or by right-click.', 'Pin with the ☆ column, Ctrl+B or right-click › Pin to the top of History (also in Sitemap and Ctrl+K). Click a pinned row to open it, drag to reorder, click the strip’s title to fold it.', 'Deleting or clearing moves requests to the Trash: Undo in the toast, Ctrl+Z for the latest, or Trash in the toolbar.', 'Import Burp XML or HAR files to analyse traffic captured elsewhere.', '“Use session for account” (right-click) saves a request’s cookies as a test account’s session for the Auth matrix.', 'Sending to a tool does not switch pages: the tool flashes in the dock.', 'Right-click › Generate CSRF PoC… builds the attacker page (auto-submitting form, text/plain JSON trick or fetch), shows what would stop it — SameSite cookies from History, custom headers, tokens — and Test in browser opens it from http://belchy/, a cross-site origin.', 'Right-click › Clickjacking PoC… checks whether the page can be framed (X-Frame-Options, CSP frame-ancestors, frame-busting scripts, and whether SameSite lets the session into the frame) and builds the transparent-frame PoC; Right-click › Open redirect tester… sends 30+ redirect payloads into one parameter and shows where the browser would land, following redirects on the site.'],
+    keys: [['Ctrl+R', 'Send to Repeater'], ['Ctrl+I', 'Send to Intruder'], ['Ctrl+B', 'Pin / unpin'], ['Ctrl+click / Shift+click', 'Select several requests'], ['Ctrl+A / Esc', 'Select all shown / back to one'], ['Ctrl+1…9 / Ctrl+0', 'Saved view / everything'], ['Del', 'Delete the selected item']],
     related: ['repeater', 'sitemap', 'scope', 'coverage'],
   },
   sitemap: {
@@ -90,7 +90,7 @@ export const PAGES = {
   intruder: {
     group: 'Attack',
     summary: 'Automated payload attacks: mark positions in a request, choose payloads and an attack type, and compare the responses.',
-    steps: ['Send a request here (Ctrl+I) and mark positions with §…§.', 'Choose the attack type: Sniper, Battering ram, Pitchfork or Cluster bomb.', 'Add payloads (lists, Wordlists, files, generators).', 'Start (Ctrl+Enter) and sort or filter results by status, length, time or grep columns.'],
+    steps: ['Send a request here (Ctrl+I) and mark positions with §…§.', 'Choose the attack type: Sniper, Battering ram, Pitchfork or Cluster bomb.', 'Add payloads (lists, Wordlists, files, generators, or the Payload helper for a filter you describe).', 'Start (Ctrl+Enter) and sort or filter results by status, length, time or grep columns.'],
     tips: ['Grep match / extract columns turn responses into data.', 'Session handling: run a macro before every N requests to stay logged in.', 'A CAPTCHA pause stops the run until you pass the challenge in the Belchy browser.', 'Attacks can open in their own window.'],
     keys: [['Ctrl+Enter', 'Start attack']],
     related: ['fuzzer', 'wordlists', 'macros'],
@@ -294,6 +294,26 @@ export const PAGES = {
     steps: ['Pick the tab. For poisoning, send a request to a cacheable page; for deception, send an AUTHENTICATED request (it must carry your session cookie).', 'Click Run. The cache is detected first (Age / X-Cache / Cache-Control), then each candidate is probed.', 'A reflected header (poisoning) or an authenticated page (deception) is confirmed by re-requesting the SAME unique entry without the header / without cookies. A survivor is raised as a High finding; select any row to see the exact request and response headers.'],
     tips: ['Safe by design: every probe adds a unique cache-buster or random filename, so it only ever touches its own cache entry — never the real URL a visitor hits. Only run against systems you are authorised to test.', 'With the OOB listener on, the injected host/URL also carries a collaborator token, so a server-side fetch of it is correlated as blind poisoning.', 'Deception needs a personalised page: if the page looks the same logged out, there is nothing for a cache to leak.', 'Pick the input classes to probe and add your own header names (e.g. a framework-specific X-Backend-Host). Session / auth cookies are never tampered with. Inputs listed in the response’s Vary header are reported as keyed.', 'Safe candidates are folded away — “Show N safe” lists them. Click a verdict card to jump to its probe rows; Stop ends the run early, Report copies a Markdown write-up, Repeater opens any probe’s exact request.'],
     related: ['smuggle', 'headers', 'checks', 'tokenjar'],
+  },
+  cves: {
+    group: 'Scan',
+    edition: 'Pro',
+    summary: 'Finds product names and versions in your traffic (headers, error pages, generator tags, scripts, file names, WordPress plugins, exposed package files) and looks them up in a CVE list stored on this computer. Shows what is exploited in the wild and what has a public exploit.',
+    steps: [
+      'Browse the target, then press Find vulnerabilities. It reads HTTP History; nothing is sent to the target.',
+      'With Use AI on, the model names products Belchy does not know and judges each match: Likely, Check or Unlikely, with the reason and a safe way to confirm it.',
+      'Pick a component on the left to see its CVEs, the text the version was read from (#number opens the request) and links to public exploits.',
+      'Create issue raises one issue for the component with the CVEs you choose. If you have a Nuclei template for a CVE, Nuclei template opens it with this host as target.',
+      'Not recognised lists texts with a version that nobody knows. Name one to look it up.',
+    ],
+    tips: [
+      'The list that comes with Belchy covers web servers, frameworks, scripts, content management systems and their plugins. The list button (top right) downloads the full one, about 250 MB, and later only the changes.',
+      'No internet on the test network? Save the list to a file on one computer and import it on the other.',
+      'A “?” next to a version means it is incomplete, not certain, or from a Linux distribution that fixes bugs without a new version number. Check those before reporting.',
+      'A match says the version is affected, not that the site is: the vulnerable feature may be off.',
+      'The model gets product names, versions and CVE texts. Host names and messages stay here. It can only judge CVEs from the list, so it cannot invent one.',
+    ],
+    related: ['nuclei', 'checks', 'headers', 'jsrecon'],
   },
   nuclei: {
     group: 'Scan',
@@ -500,8 +520,41 @@ export const TOPICS = [
     related: ['history'],
   },
   {
+    id: 'explain', group: 'Tools', title: 'Explain this block (Alt+E)',
+    summary: 'Select a strange error, stack trace, header or value in any message and get what it means, the likely technology behind it and three things to try next. Part of the AI assistant (Pro).',
+    sections: [
+      { h: 'Open it', steps: [
+        'Select the text in a request or response, then press Alt+E, right-click › Explain the selection, or press Explain under the message.',
+        'With nothing selected, the whole message is explained. The Explain button also shows by itself on 5xx responses.',
+        'Works in History, Repeater, Intercept, Intruder (also its own window) and every page that shows messages.',
+      ] },
+      { h: 'Read it', steps: [
+        'Likely technology: each entry shows the text in the message that points to it. “likely”: the text names the product. “possible”: it fits. “guess”: nothing in the message proves it.',
+        'Try next: steps that change the request show the exact change. Open in Repeater puts it in a new tab; nothing is sent until you press Send. Other steps are advice in words.',
+        'The arrows go through your last 12 explanations, which are kept until you switch project.',
+      ] },
+      { h: 'What is sent', p: 'The selected text, a little text around it, the message head and the request. Cookie values, authorization and token headers, Set-Cookie values and JWT signatures are replaced with [hidden] first, also when you select one; the model is only told its length and characters. The AI privacy rules and the preview apply as for any AI call.' },
+    ],
+    related: ['ai-privacy', 'assistant', 'repeater'],
+  },
+  {
+    id: 'payload-helper', group: 'Tools', title: 'Payload helper',
+    summary: 'Describe the filter you are facing (“quotes are escaped, 40 characters maximum”) and get payloads that fit it, ready for Intruder. Part of the AI assistant (Pro).',
+    sections: [
+      { h: 'Open it', p: 'Intruder › Payload helper…, or select a value in a request, right-click › Payload helper for the selection. It is also in Ctrl+K.' },
+      { h: 'Use it', steps: [
+        'Pick the goal and describe the filter in your own words. Saying where your input ends up helps.',
+        'Press Get payloads (Ctrl+Enter). The AI turns your words into rules and writes payloads; Belchy checks every payload against the rules and drops the ones that break one.',
+        'Look at the rules. If one is wrong, change it: the list is checked again at once, without asking the AI. Rules you change (marked with a coloured edge) stay when you ask for new payloads.',
+        'Untick what you don’t want, then add the rest to Intruder, save it as a wordlist, copy it, or insert one payload in the request.',
+      ] },
+      { h: 'Good to know', p: '“Accepted, but the filter changes them” shows what the target receives after escaping or removing; some of these are tricks that use the filter against itself. “From Belchy’s Fuzzer list” needs no AI: type rules by hand and it filters the standard payloads. A payload fits the rules you see, which is not proof that the real filter has no other rules. {{oob}} counts with the length of the real callback address.' },
+    ],
+    related: ['intruder', 'fuzzer', 'explain', 'ai-privacy'],
+  },
+  {
     id: 'ai-privacy', group: 'Setup', title: 'AI privacy: preview, never-send rules, local only',
-    summary: 'Checked before every AI call — Assistant, copilot, Ctrl+K plans, Ask, live notes, IDOR triage, Autopilot, AI scan — before anything leaves the machine. The strictest rule wins.',
+    summary: 'Checked before every AI call — Assistant, copilot, Explain, Payload helper, Ctrl+K plans, Ask, live notes, IDOR triage, Autopilot, AI scan — before anything leaves the machine. The strictest rule wins.',
     sections: [
       { h: 'Where', p: 'Assistant page › AI privacy (side panel), or click the “AI: …” item in the status bar, which shows while any rule is in force. “All projects” rules live with the Assistant settings; “This project” rules are saved in the project.' },
       { h: 'Preview before sending', steps: [
@@ -596,8 +649,11 @@ export const TOPICS = [
 export const GLOBAL_KEYS = [
   ['Ctrl+K', 'Command palette: jump to any page, request, issue or action (also Ctrl+Shift+P)'],
   ['Ctrl+E', 'Recently viewed: jump back to the requests, issues, Repeater tabs and Sitemap folders you looked at'],
+  ['Alt+E', 'Explain the selected text of a message (or the whole message)'],
   ['Alt+J', 'Jobs: everything that is running, with pause and stop'],
   ['Ctrl+F (Settings)', 'Search the settings'],
+  ['Ctrl+F / Ctrl+H', 'Find in a message / find and replace in a request'],
+  ['Ctrl + mouse wheel, Ctrl + + / −', 'Text size of requests and responses'],
   ['F1', 'Help for the current page'],
   ['Shift+F1', 'Open the Help page'],
   ['Alt+1…0', 'Switch tool: 1 History, 2 Sitemap, 3 Intercept, 4 Repeater, 5 Intruder, 6 Fuzzer, 7 Macros, 8 Checks, 9 Access Control, 0 Decoder'],

@@ -2,6 +2,7 @@
 // sections, ticked MANUALLY per project (status + notes), with Top 10 coverage, links to the Belchy
 // tool for each test, related Issues found so far, and Markdown / CSV / JSON export.
 import { h, toast, debounce, contextMenu, confirmDialog, formDialog } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { emit } from '../store.js';
@@ -241,7 +242,7 @@ function renderList() {
     sectionEls.set(c.id, sec);
     listEl.append(sec);
   }
-  if (!listEl.childNodes.length) listEl.append(h('div', { class: 'mac-empty' }, 'Nothing matches the filters.'));
+  if (!listEl.childNodes.length) listEl.append(es.note(es.noMatch('')));
   listEl.scrollTop = top;
   return shown;
 }

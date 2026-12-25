@@ -2,6 +2,7 @@
 // Set up 2FA on a site without a phone (paste the QR screenshot / setup key, or let Belchy catch
 // the enrolment in proxied traffic), then use {{vault:label:password}} / {{totp:label}} anywhere.
 import { h, toast, split, debounce, contextMenu, confirmDialog, formDialog, modal, copyText, esc } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { emit, state } from '../store.js';
@@ -147,7 +148,7 @@ function renderList() {
     row.addEventListener('contextmenu', (e) => { e.preventDefault(); rowMenu(a, e); });
     listEl.append(row);
   }
-  if (!rows.length) listEl.append(h('div', { class: 'va-none' }, 'No account matches the filter.'));
+  if (!rows.length) listEl.append(es.note(es.noMatch(''), 'sm'));
 }
 
 function rowMenu(a, e) {
@@ -219,7 +220,7 @@ function renderPlaceholders() {
 
 function renderForm() {
   if (!cur) {
-    formEl.replaceChildren(h('div', { class: 'va-placeholder' }, list.length ? 'Select an account, or create a new one.' : 'Login details, sessions and 2FA codes of the selected account open here.'));
+    formEl.replaceChildren(es.note(list.length ? 'Select an account, or create a new one' : es.idle('Nothing to show yet', 'Login details, sessions and 2FA codes of the selected account open here.', 'key')));
     return;
   }
   const pw = bindInput('password', { type: 'password', class: 'input sm mono' });

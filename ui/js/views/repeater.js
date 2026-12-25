@@ -1,4 +1,5 @@
 import { h, toast, fmtBytes, split, store, save, debounce, parseUrlTarget, toggleSwitch, contextMenu, toEditorText, modal, statusClass, formDialog, originOf } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditorPane, createMessagePane, requestUrl } from '../editor.js';
 import { invoke } from '../api.js';
@@ -615,6 +616,8 @@ function readTarget() {
   persist();
 }
 
+const NOT_SENT = es.idle('Not sent yet', 'Press Send to see the response here.', 'send');
+
 function renderResponse() {
   const t = cur();
   sendBtn.classList.toggle('busy', t.busy);
@@ -630,7 +633,7 @@ function renderResponse() {
   else if (e && e.response) { t.response = e.response; renderResponse(); }
   else if (e && e.b64) { respPane.setEmpty('Loading the saved response…'); hydrate(t, e); }
   else if (e && !e.error) respPane.setEmpty(`The response to send #${t.hidx + 1} (${e.status}, ${fmtBytes(e.size || 0)}) wasn't kept — only the latest responses are saved with the project. Send again to see it.`);
-  else respPane.setEmpty('Send the request to see the response');
+  else respPane.setEmpty(NOT_SENT);
 }
 
 // ---- redirects -------------------------------------------------------------
@@ -1005,7 +1008,7 @@ export function init(root) {
   enableUrlEncodeTyping(reqPane.editor);
   respPane = createMessagePane({
     title: 'Response',
-    empty: 'Send the request to see the response',
+    empty: NOT_SENT,
     storeKey: 'rep-resp',
     renderable: true,
     menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => cur().target }),

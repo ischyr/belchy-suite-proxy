@@ -2,6 +2,7 @@
 // (alg:none, key confusion, recovered HMAC secret). Reuses the shared JWT editor
 // component that also powers the "JWT" tab in message viewers.
 import { h, debounce, toast } from '../util.js';
+import * as es from '../emptystate.js';
 import { createJwtEditor, findJwt } from '../jwteditor.js';
 import { renderDecoded, isJwt } from '../tokens.js';
 import { on } from '../store.js';
@@ -19,7 +20,7 @@ function load(text) {
   jwtEd.setToken(tok);
   if (decoded) {
     if (tok && isJwt(tok)) renderDecoded(decoded, tok, { title: 'Decoded token' });
-    else { decoded.textContent = ''; decoded.append(h('div', { class: 'claim-empty' }, 'Paste a JWT above to see its claims, algorithm and expiry.')); }
+    else { decoded.textContent = ''; decoded.append(es.note(es.idle('No token yet', 'Paste a JWT to see its claims, algorithm and expiry.', 'jwt'), 'claim-empty')); }
   }
 }
 

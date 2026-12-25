@@ -6,6 +6,7 @@
 // changes, so a page with 30 cookies and one session cookie costs ~10 requests, not 30.
 // NOTE: api.js listen(evt, cb) delivers the payload directly; Rust (id, payload) → JS [id, payload].
 import { h, toast, split, statusClass, contextMenu, copyText, esc } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditor } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -59,6 +60,8 @@ function setRunning(on) {
   runBtn.textContent = '';
   runBtn.className = on ? 'btn danger' : 'btn primary';
   runBtn.append(iconEl(on ? 'stop' : 'scissors'), on ? 'Stop' : 'Minimize');
+  stepTable?.refreshEmpty();
+  elemTable?.refreshEmpty();
   runBtn.title = on ? 'Stop — keeps the removals confirmed so far' : 'Find the smallest request that still gets the same response';
 }
 
@@ -129,7 +132,7 @@ function onDone(payload) {
 function renderSummary() {
   summaryEl.textContent = '';
   if (!report) {
-    summaryEl.append(h('div', { class: 'mz-empty' }, running ? 'Minimising…' : 'Load a request, pick the parts to strip and click Minimize. Each step re-sends the request without some elements and keeps them out only if the response stays the same.'));
+    if (running) summaryEl.append(h('div', { class: 'mz-empty' }, 'Minimising…'));
     return;
   }
   const r = report;
@@ -238,7 +241,7 @@ export function init(root) {
     ],
     sort: { key: 'idx', dir: 1 },
     storeKey: 'minimize-steps',
-    empty: 'Steps appear here while it runs',
+    empty: () => (running ? es.busy('Each step is listed here as it is tried.') : es.idle('Not started yet', 'Load a request above, pick the parts to strip, then press Minimize. Each step re-sends it without some elements and keeps them out only if the response stays the same.', 'scissors')),
     onSelect: showStep,
     onContext: stepMenu,
     rowClass: (r) => (r.action === 'try' && !r.same && r.names?.length === 1 ? 'mz-row-req' : ''),
@@ -252,7 +255,7 @@ export function init(root) {
     ],
     sort: { key: 'state', dir: 1 },
     storeKey: 'minimize-elems',
-    empty: 'The verdict per header / cookie / parameter appears when the run finishes',
+    empty: () => (running ? es.busy('The verdict per header, cookie and parameter comes when the run finishes.') : es.idle('Not started yet', 'After a run, every header, cookie and parameter is listed here with its verdict.', 'scissors')),
   });
 
   listSeg = h('div', { class: 'seg' });

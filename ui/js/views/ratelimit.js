@@ -3,6 +3,7 @@
 // then tries classic bypasses (spoofed client-IP headers, path tricks, cache-buster, UA) between
 // control requests. Rows stream in as `ratelimit:row`; the last event carries the summary.
 import { h, toast, split, parseUrlTarget, statusClass, confirmDialog, throttle } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -61,8 +62,8 @@ async function run() {
   table.setData([]);
   renderTimeline();
   renderVerdict();
-  sentPane.setEmpty('Testing…');
-  respPane.setEmpty('Testing…');
+  sentPane.setEmpty('Select a result');
+  respPane.setEmpty('Select a result');
   try {
     const r = await invoke('ratelimit_run', { target, request: reqPane.editor.value, config: cfg });
     runId = r.id;
@@ -77,6 +78,7 @@ function setRunning(on_) {
   running = on_;
   runBtn.hidden = on_;
   stopBtn.hidden = !on_;
+  table.refreshEmpty();
   renderStatus();
 }
 
@@ -228,12 +230,13 @@ export function init(root) {
     rowClass: (r) => (r.limited ? 'rl-row-lim' : r.phase === 'bypass' ? 'rl-row-bp' : ''),
     sort: { key: 'idx', dir: 1 },
     storeKey: 'ratelimit',
-    empty: 'No requests yet',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Press Run test. Every request it sends is listed here.', 'gauge')),
     onSelect: (r) => showRow(r),
   });
-  sentPane = createMessagePane({ title: 'Request sent', empty: 'Pick a row', storeKey: 'rl-sent', menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', target: () => target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Pick a row', storeKey: 'rl-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response' }) });
+  sentPane = createMessagePane({ title: 'Request sent', empty: 'Select a result', storeKey: 'rl-sent', menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', target: () => target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'rl-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => sentPane.text(), target: () => target }) });
 
+  table.link(sentPane, respPane);
   const results = h('div', { class: 'card rl-results' }, verdictEl, timelineEl, h('div', { class: 'rl-table' }, table.el));
   const top = split([reqPane.el, settings], { dir: 'h', key: 'rl-top', initial: 0.6 });
   const exchange = split([sentPane.el, respPane.el], { dir: 'v', key: 'rl-exchange', initial: 0.45 });

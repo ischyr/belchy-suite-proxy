@@ -4,6 +4,7 @@ import { state, on } from '../store.js';
 import { saveSettings } from '../actions.js';
 import { caPanel } from '../ca.js';
 import { invoke } from '../api.js';
+import { textSize, textSizes, setTextSize, onTextSize, NORMAL } from '../textsize.js';
 import { getThemePref, setThemePref, onThemeChange } from '../theme.js';
 import { matchReplaceCard, http2Card } from '../matchreplace.js';
 import { oobCard } from '../oob.js';
@@ -73,10 +74,17 @@ function appearanceCard() {
   }
   onThemeChange(render);
   render();
+  const sizeSel = h('select', { class: 'select sm', id: 'set-textsize', 'aria-label': 'Text size of requests and responses' }, textSizes().map((v) => h('option', { value: String(v) }, `${v} px${v === NORMAL ? ' (normal)' : ''}`)));
+  const syncSize = () => { sizeSel.value = String(textSize()); };
+  sizeSel.addEventListener('change', () => setTextSize(+sizeSel.value));
+  onTextSize(syncSize);
+  syncSize();
   return h('div', { class: 'card' },
     h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Appearance'), h('div', { class: 'spacer' }),
       h('span', { class: 'faint', style: { fontSize: '11.5px' } }, 'Also switchable from the status bar')),
-    h('div', { class: 'card-body' }, picker));
+    h('div', { class: 'card-body' }, picker,
+      h('div', { class: 'row set-textsize' }, h('label', { for: 'set-textsize' }, 'Text size of requests and responses'), sizeSel,
+        h('span', { class: 'faint' }, 'Also Ctrl + mouse wheel over a message'))));
 }
 
 function throttleCard() {

@@ -566,6 +566,58 @@ impl ApiBase {
     }
 }
 
+/// A plain GET with a checked certificate, for downloads that have nothing to do with a target.
+pub(crate) struct Got {
+    pub status: u16,
+    pub location: Option<String>,
+    /// 0: the server did not say
+    pub size: u64,
+    body: Body,
+}
+
+impl Got {
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        self.body.next().await
+    }
+}
+
+pub(crate) async fn get(url: &str) -> Result<Got> {
+    let (t, path) = http::parse_absolute(url).ok_or_else(|| anyhow!("not an http(s) address: {url}"))?;
+    let tcp = crate::upstream::dial(&t.host, t.port, CONNECT_TIMEOUT).await.with_context(|| format!("could not connect to {}", t.host))?;
+    let io: BoxIo = if t.tls {
+        let name = ServerName::try_from(t.host.clone()).map_err(|_| anyhow!("invalid TLS server name {}", t.host))?;
+        let tls = tokio::time::timeout(CONNECT_TIMEOUT, verified_connector().connect(name, tcp))
+            .await
+            .map_err(|_| anyhow!("TLS handshake with {} timed out", t.host))?
+            .with_context(|| format!("TLS handshake with {} failed (certificate not trusted?)", t.host))?;
+        Box::new(tls)
+    } else {
+        Box::new(tcp)
+    };
+    let host = if t.port == if t.tls { 443 } else { 80 } { t.host.clone() } else { format!("{}:{}", t.host, t.port) };
+    let mut r = BufReader::with_capacity(64 * 1024, io);
+    let head = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+    r.get_mut().write_all(head.as_bytes()).await?;
+    r.get_mut().flush().await?;
+    let mut raw = Vec::new();
+    while !raw.ends_with(b"\r\n\r\n") && !raw.ends_with(b"\n\n") {
+        let n = tokio::time::timeout(Duration::from_secs(45), r.read_until(b'\n', &mut raw)).await.map_err(|_| anyhow!("{} did not answer", t.host))??;
+        if n == 0 || raw.len() > 64 * 1024 {
+            bail!("{} sent no usable answer", t.host);
+        }
+    }
+    let h = http::Head::parse(&raw);
+    let size: Option<usize> = h.get("content-length").and_then(|v| v.trim().parse().ok());
+    let mode = if h.chunked() {
+        BodyMode::Chunked
+    } else if let Some(n) = size {
+        BodyMode::Length(n)
+    } else {
+        BodyMode::Close
+    };
+    Ok(Got { status: h.status(), location: h.get("location").map(String::from), size: size.unwrap_or(0) as u64, body: Body { r, mode, done: false } })
+}
+
 fn api_error(status: u16, body: &[u8]) -> anyhow::Error {
     let text = String::from_utf8_lossy(body);
     let msg = serde_json::from_str::<Value>(&text)

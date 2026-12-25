@@ -3,6 +3,7 @@
 // learned ownership) in the middle, and the two exchanges side by side below: the viewer's, and the
 // owner's exchange the ownership was learned from.
 import { h, toast, split, debounce, statusClass, esc, toggleSwitch, confirmDialog, contextMenu, copyText, toEditorText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -334,8 +335,8 @@ export function init(root) {
   const searchIn = h('input', { class: 'input sm', placeholder: 'Filter: account, value, URL', spellcheck: 'false', style: { width: '220px' } });
   searchIn.addEventListener('input', debounce(() => { query = searchIn.value.trim().toLowerCase(); renderFindings(); if (mode === 'owned') ownedTable.setData(owned.filter(passOwned)); }, 150));
   countEl = h('span', { class: 'filter-summary' });
-  table = new VTable({ columns: findingColumns(), sort: { key: 'time', dir: -1 }, storeKey: 'idor-findings', empty: 'No findings yet — browse the app as two or more test accounts', onSelect: (f) => showFinding(f), onContext: findingMenu, rowClass: (f) => 'iw-row-' + f.state });
-  ownedTable = new VTable({ columns: ownedColumns(), sort: { key: 'owner', dir: 1 }, storeKey: 'idor-owned', empty: 'Nothing learned yet', onContext: ownedMenu });
+  table = new VTable({ columns: findingColumns(), sort: { key: 'time', dir: -1 }, storeKey: 'idor-findings', empty: () => (view?.findings.length ? es.noMatch() : es.idle('No findings yet', 'Browse the app as two or more test accounts. When one receives another’s data, it is listed here.', 'users')), onSelect: (f) => showFinding(f), onContext: findingMenu, rowClass: (f) => 'iw-row-' + f.state });
+  ownedTable = new VTable({ columns: ownedColumns(), sort: { key: 'owner', dir: 1 }, storeKey: 'idor-owned', empty: () => (owned.length ? es.noMatch() : es.idle('Nothing learned yet', 'What belongs to which account appears here as you browse.', 'users')), onContext: ownedMenu });
   ownedTable.el.hidden = true;
   tableHost = h('div', { class: 'iw-tables' }, table.el, ownedTable.el);
   const results = h('div', { class: 'card iw-results' },
@@ -346,7 +347,8 @@ export function init(root) {
   leftMeta = h('span', { class: 'iw-meta' });
   rightMeta = h('span', { class: 'iw-meta' });
   leftPane = createMessagePane({ title: 'Response', empty: 'Select a finding', storeKey: 'iw-left', renderable: true, menu: (e) => viewerMenu(e, { pane: leftPane, kind: leftPart, target: () => null }) });
-  rightPane = createMessagePane({ title: 'Response', empty: '', storeKey: 'iw-right', renderable: true, menu: (e) => viewerMenu(e, { pane: rightPane, kind: rightPart, target: () => null }) });
+  rightPane = createMessagePane({ title: 'Response', empty: 'Select a finding', storeKey: 'iw-right', renderable: true, menu: (e) => viewerMenu(e, { pane: rightPane, kind: rightPart, target: () => null }) });
+  table.link(leftPane, rightPane);
   leftSeg = partSeg((p) => { leftPart = p; showFinding(selFinding); });
   rightSeg = partSeg((p) => { rightPart = p; showFinding(selFinding); });
   const lcol = h('div', { class: 'iw-col' }, h('div', { class: 'iw-colhead' }, h('span', { class: 'iw-coltitle' }, 'Viewer'), leftMeta, h('div', { class: 'spacer' }), leftSeg), leftPane.el);

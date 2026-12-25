@@ -1,5 +1,5 @@
 import { invoke, listen } from './api.js';
-import { state, emit, on, upsertRows, clearRows, deleteRows } from './store.js';
+import { state, emit, on, upsertRows, clearRows, deleteRows, restoreRows } from './store.js';
 import { toast, store, save, throttle, installChromeGuards, contextMenu, confirmDialog } from './util.js';
 import { initThemedSelects } from './select.js';
 import { hydrateIcons, icon } from './icons.js';
@@ -30,6 +30,7 @@ import * as dashboard from './views/dashboard.js';
 import * as wordlists from './views/wordlists.js';
 import * as bypasser from './views/bypasser.js';
 import * as jsrecon from './views/jsrecon.js';
+import * as cves from './views/cves.js';
 import * as oauth from './views/oauth.js';
 import * as cors from './views/cors.js';
 import * as assistant from './views/assistant.js';
@@ -72,14 +73,18 @@ import { initPalette, openPalette } from './palette.js';
 import { initRecent, noteView, openRecent } from './recent.js';
 import { initFloatBar, setFloatBar, floatBarOpen } from './floatctl.js';
 import { initAiGate } from './aigate.js';
+import { stepTextSize, setTextSize, NORMAL } from './textsize.js';
+import { initExplainKey, explainFocused } from './explainblock.js';
+import { explainBlock, reopenExplain, explainCount } from './explain.js';
+import { openPayloadHelp } from './payloadhelp.js';
 import { initJobs, toggleJobs, stopAll as stopAllJobs, summary as jobSummary } from './jobs.js';
 import { initSidebar, onPage, flashTarget, sidebarActions, customize as customizeSidebar } from './sidebar.js';
 
 // order = tool dock order (first ten also map to Alt+1 … Alt+9, Alt+0)
 // jwt/organizer are appended last so they don't shift the Alt+N shortcuts (keyed on insertion order)
-const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros, checks, authz, decoder, comparer, extensions, scope, settings, jwt, organizer, dashboard, wordlists, bypasser, jsrecon, oauth, cors, assistant, params, ratelimit, checklist, nuclei, accounts, soap, xxe, upload, headers, authmatrix, apispec, coverage, help, idor, autopilot, aiscan, scanning, guide, files, graph, tokenjar, smuggle, cache, minimize, ask };
+const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros, checks, authz, decoder, comparer, extensions, scope, settings, jwt, organizer, dashboard, wordlists, bypasser, jsrecon, oauth, cors, assistant, params, ratelimit, checklist, nuclei, accounts, soap, xxe, upload, headers, authmatrix, apispec, coverage, help, idor, autopilot, aiscan, scanning, guide, files, graph, tokenjar, smuggle, cache, minimize, ask, cves };
 // tools that only some editions include (license.rs › Feature)
-const VIEW_FEATURE = { nuclei: 'nuclei', assistant: 'assistant', authmatrix: 'auth_matrix', idor: 'auth_matrix', autopilot: 'assistant', aiscan: 'assistant', ask: 'assistant' };
+const VIEW_FEATURE = { nuclei: 'nuclei', assistant: 'assistant', authmatrix: 'auth_matrix', idor: 'auth_matrix', autopilot: 'assistant', aiscan: 'assistant', ask: 'assistant', cves: 'assistant' };
 const locked = new Set();
 // (the Help page lists pages by these titles; handed over below, before any page is built)
 const TITLES = {
@@ -128,6 +133,7 @@ const TITLES = {
   aiscan: ['AI scan', 'The model looks at each in-scope request, picks what to check (OWASP Top 10) and checks it with Autopilot runs'],
   authmatrix: ['Auth matrix', 'Replay the in-scope history as every test account (and anonymously) and see who reaches what'],
   accounts: ['Test accounts', 'Encrypted test identities with a built-in 2FA authenticator: use them in any request as {{vault:…}} / {{totp:…}}'],
+  cves: ['Known CVEs', 'Versions seen in traffic, matched against an offline CVE list and reviewed by AI'],
   nuclei: ['Nuclei templates', 'Run community or custom Nuclei HTTP templates natively against your targets'],
   params: ['Parameters', 'Every input seen in your traffic, with types, values, endpoints and what makes it interesting'],
   assistant: ['Assistant', 'AI copilot: ask about your traffic, or let it enumerate a target while you watch'],
@@ -260,6 +266,14 @@ function paletteActions() {
     { id: 'act:issues', label: 'Show issues', ic: 'alert', keywords: 'findings vulnerabilities checks', action: () => go('checks', 'show-issues') },
     { id: 'act:scanlog', label: 'Show scan log', ic: 'history', keywords: 'active scan requests checks', action: () => go('checks', 'show-scanlog') },
     { id: 'act:browser', label: 'Open a browser through Belchy', ic: 'globe', keywords: 'launch chrome firefox', action: async () => toast(await invoke('launch_browser'), 'ok', 6000) },
+    ...(featureOn('assistant') ? [
+      { id: 'act:explain', label: 'Explain the selected text', hint: 'Alt+E', ic: 'spark', keywords: 'ai what does this mean error stack trace technology block response next', action: () => setTimeout(() => { if (!explainFocused()) toast('Open a request or response first, then select the text to explain', 'info', 3000); }, 0) },
+      { id: 'act:payload-helper', label: 'Payload helper…', ic: 'spark', keywords: 'ai filter waf bypass generate payloads escape blocked length xss sqli', action: () => setTimeout(() => openPayloadHelp(), 0) },
+      ...(explainCount() ? [{ id: 'act:explain-last', label: 'Show the last explanations', ic: 'spark', keywords: 'ai explain reopen panel', action: reopenExplain }] : []),
+    ] : []),
+    { id: 'act:text-larger', label: 'Larger text in requests and responses', hint: 'Ctrl + wheel', keywords: 'zoom font size bigger increase', action: () => stepTextSize(1, { tip: document.getElementById('views') || document.body }) },
+    { id: 'act:text-smaller', label: 'Smaller text in requests and responses', hint: 'Ctrl + wheel', keywords: 'zoom font size decrease', action: () => stepTextSize(-1, { tip: document.getElementById('views') || document.body }) },
+    { id: 'act:text-normal', label: 'Normal text size in requests and responses', keywords: 'zoom font size reset default', action: () => setTextSize(NORMAL, { tip: document.getElementById('views') || document.body }) },
     { id: 'act:ai-privacy', label: 'AI privacy settings', ic: 'lock', keywords: 'preview local model never send ai data protection', action: () => emit('ai-privacy:open') },
     { id: 'act:ca', label: 'CA certificate…', ic: 'cert', keywords: 'install trust export certificate', action: openCaModal },
     { id: 'act:theme', label: dark ? 'Switch to light theme' : 'Switch to dark theme', ic: dark ? 'sun' : 'moon', keywords: 'toggle theme dark light mode appearance', action: toggleTheme },
@@ -412,6 +426,11 @@ async function init() {
     if (changed.length) emit('history', changed);
     renderRequestCount();
   });
+  await listen('history:restored', (rows) => {
+    restoreRows(rows);
+    emit('history', []);
+    renderRequestCount();
+  });
   await listen('history:deleted', (ids) => {
     deleteRows(ids);
     emit('history-deleted', ids);
@@ -456,6 +475,7 @@ async function init() {
     else if (p.kind === 'decoder') sendToDecoder(p.text);
     else if (p.kind === 'macros') sendRequestToMacros(p.target, p.text, p.name);
     else if (p.kind === 'fuzzer') sendRequestToFuzzer(p.target, p.text);
+    else if (p.kind === 'explain') explainBlock(p.block);
     // (the attack window keeps the focus, like Burp)
   });
   let lastTlsToast = 0;
@@ -503,6 +523,7 @@ async function init() {
   initRecent({ show, active: () => active || 'history' });
   initFloatBar().catch(() => {});
   initAiGate();
+  initExplainKey(() => toast('Open a request or response first, then select the text to explain', 'info', 3000));
   initJobs().catch(() => {});
   on('sidebar:customize', customizeSidebar);
   // "AI privacy…" from the status bar, the palette, the preview or the Ask page: Assistant › AI privacy

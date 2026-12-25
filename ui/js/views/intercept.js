@@ -1,12 +1,15 @@
 import { h, toggleSwitch, toEditorText, fmtBytes, split, hostLabel, statusClass, esc, toast } from '../util.js';
+import * as es from '../emptystate.js';
 import { featureOn } from '../edition.js';
 import { iconEl } from '../icons.js';
 import { VTable } from '../vtable.js';
 import { createEditorPane } from '../editor.js';
 import { invoke } from '../api.js';
 import { state, on, emit } from '../store.js';
-import { saveSettings, sendRequestToRepeater, sendRequestToIntruder, setIntercept, sendTextToComparer, sendToDecoder, saveText } from '../actions.js';
-import { requestEditorMenu, requestEditorItems, convertSelectionItem, clipboardItems, enableUrlEncodeTyping } from '../menus.js';
+import { getEntry, saveSettings, sendRequestToRepeater, sendRequestToIntruder, setIntercept, sendTextToComparer, sendToDecoder, saveText } from '../actions.js';
+import { blockOf } from '../explainblock.js';
+import { explainBlock } from '../explain.js';
+import { explainItem, requestEditorMenu, requestEditorItems, convertSelectionItem, clipboardItems, enableUrlEncodeTyping } from '../menus.js';
 import { contextMenu, debounce } from '../util.js';
 import { createInspector, inspectorToggle, withInspector } from '../inspector.js';
 import { floatBarOpen, setFloatBar } from '../floatctl.js';
@@ -46,7 +49,13 @@ function editorMenu(e) {
     return;
   }
   const sel = ed.selection().text;
+  const explain = async (anchor) => {
+    const entry = p.entry_id != null ? await getEntry(p.entry_id).catch(() => null) : null;
+    explainBlock(blockOf(ed, { kind: 'response', message: ed.value, request: entry?.request?.raw, target: targetOf(p) }), anchor);
+  };
+  if (e.explain) return void explain(e.anchor);
   contextMenu(e.clientX, e.clientY, [
+    explainItem(sel.trim() ? 'the selection' : 'this response', () => explain(ed.textarea.getBoundingClientRect())),
     { label: 'Send to Comparer', action: () => sendTextToComparer(ed.value, 'intercepted response') },
     { label: sel ? 'Send selection to Decoder' : 'Send to Decoder', action: () => sendToDecoder(sel || ed.value) },
     { label: 'Copy to file', action: () => saveText('response.txt', ed.value) },
@@ -241,6 +250,7 @@ function sync() {
 
 function renderToggle() {
   toggleBtn.classList.toggle('primary', state.intercept);
+  table?.refreshEmpty();
   toggleBtn.textContent = '';
   toggleBtn.append(iconEl('intercept'), state.intercept ? 'Intercept is ON' : 'Intercept is OFF');
   respSwitch.set(state.interceptResponses);
@@ -299,7 +309,7 @@ export function init(root) {
       { key: 'status', label: 'Status', width: 70, html: (r) => (r.status ? `<span class="${statusClass(r.status)}">${r.status}</span>` : '') },
     ],
     sort: null,
-    empty: 'Queue is empty. Turn Intercept ON and browse.',
+    empty: () => (state.intercept ? es.idle('Waiting for a request', 'Browse the target: each request stops here first.', 'intercept') : es.idle('Nothing held', 'Turn Intercept on and browse: each request stops here so you can edit it.', 'intercept')),
     onSelect: (r) => {
       selected = r.iid;
       showSelected();

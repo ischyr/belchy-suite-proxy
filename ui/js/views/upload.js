@@ -8,6 +8,7 @@
 //   3 · Results — per probe: accepted or rejected, where it was found, what it is served as, and the
 //                 verdict (executed, stored XSS, traversal, …) with the upload and fetch exchanges.
 import { h, toast, split, parseUrlTarget, store, save, esc, copyText, statusClass, fmtBytes, contextMenu, originOf } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { invoke } from '../api.js';
@@ -272,6 +273,7 @@ async function start() {
   job.end({ error: res.error });
   running = false;
   scheduleTable(true);
+  table.refreshEmpty();
   startBtn.hidden = false;
   stopBtn.hidden = true;
   const hits = rows.filter((r) => RANK[r.verdict.kind] >= 4);
@@ -442,7 +444,7 @@ export function init(root) {
   countEl = h('span', { class: 'pm-est ul-count' });
   previewTable = new VTable({
     storeKey: 'upl-preview',
-    empty: 'The matrix is empty',
+    empty: es.idle('The matrix is empty', 'Tick at least one payload family, filename trick, Content-Type and magic.', 'upload'),
     columns: [
       { key: 'n', label: '#', width: 48, align: 'right' },
       { key: 'filename', label: 'Filename', width: 230, cls: 'mono', get: (r) => showName(r.filename), title: (r) => showName(r.filename) },
@@ -461,7 +463,7 @@ export function init(root) {
   notesEl = h('div', { class: 'pm-notes ul-notes', hidden: true });
   table = new VTable({
     storeKey: 'upl-results',
-    empty: 'No probes yet: check the matrix in step 2 and Start.',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Check the matrix in step 2, then press Start. Every upload is listed here.', 'upload')),
     sort: null,
     onSelect: (r) => showRow(r),
     onContext: (r, e) => rowMenu(r, e),
@@ -486,11 +488,12 @@ export function init(root) {
     notesEl, table.el);
   verdictEl = h('div', { class: 'ul-verdict' });
   upPane = createMessagePane({ title: 'Upload', empty: 'Pick a probe', storeKey: 'upl-up', menu: (e) => viewerMenu(e, { pane: upPane, kind: upSide, target: () => target }) });
-  fetchPane = createMessagePane({ title: 'Fetched file', empty: '', storeKey: 'upl-fetch', renderable: true, menu: (e) => viewerMenu(e, { pane: fetchPane, kind: fSide, target: () => target }) });
+  fetchPane = createMessagePane({ title: 'Fetched file', waiting: 'Nothing fetched yet', empty: 'Pick a probe', storeKey: 'upl-fetch', renderable: true, menu: (e) => viewerMenu(e, { pane: fetchPane, kind: fSide, target: () => target }) });
   for (const [pane, cb, init0] of [[upPane, showUp, upSide], [fetchPane, showFetch, fSide]]) {
     const head = pane.el.querySelector('.pane-head');
     head.insertBefore(seg(cb, init0), head.firstChild);
   }
+  table.link(upPane, fetchPane);
   const detail = h('div', { class: 'ul-detail' }, verdictEl, split([upPane.el, fetchPane.el], { dir: 'h', key: 'upl-detail', initial: 0.5 }));
   const resultsView = h('div', { class: 'subview', 'data-s': 'results' }, split([resultsCard, detail], { dir: 'v', key: 'upl-res', initial: 0.45 }));
 

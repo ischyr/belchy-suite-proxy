@@ -2,7 +2,8 @@
 import { invoke } from './api.js';
 import { state, emit } from './store.js';
 import { copyText, toEditorText, toast, h, modal } from './util.js';
-import { togglePin } from './pins.js';
+import { togglePin, isPinned, setPinned } from './pins.js';
+import { rowById } from './store.js';
 
 export const getEntry = (id) => invoke('history_get', { id });
 
@@ -119,10 +120,10 @@ function aiscanQueued(id) {
   toast('Queued for the AI scan', 'ok', 4000, { label: 'Open', onClick: () => { emit('navigate', 'aiscan'); setTimeout(() => emit('aiscan:open', id), 80); } });
 }
 
-/** Queues a History request for the AI scan (it plans OWASP-style tests and runs them). */
+/** Queues a History request (or several: an array of ids) for the AI scan (it plans OWASP-style tests and runs them). */
 export async function aiscanEntry(id) {
   try {
-    const [n] = await invoke('aiscan_add_entry', { ids: [id] });
+    const [n] = await invoke('aiscan_add_entry', { ids: Array.isArray(id) ? id : [id] });
     aiscanQueued(n);
   } catch (e) { toast(String(e), 'error', 8000); }
 }
@@ -401,6 +402,53 @@ export const HIGHLIGHTS = [
 ];
 
 export const annotate = (id, field, value) => invoke('history_annotate', { id, field, value });
+/** Highlights or comments several items at once, with Undo (each gets its own old value back). */
+export async function annotateMany(ids, field, value) {
+  const before = new Map();
+  for (const id of ids) {
+    const old = rowById(id)?.[field] || '';
+    if (old === value) continue;
+    before.set(old, [...(before.get(old) || []), id]);
+  }
+  const changed = [...before.values()].flat();
+  if (!changed.length) return;
+  try {
+    await invoke('history_annotate_many', { ids: changed, field, value });
+  } catch (e) {
+    return toast(String(e), 'error');
+  }
+  const n = `${changed.length.toLocaleString()} request${changed.length === 1 ? '' : 's'}`;
+  const what = field === 'highlight' ? (value ? 'Highlighted' : 'Highlight removed from') : value ? 'Commented on' : 'Comment removed from';
+  toast(`${what} ${n}`, 'ok', 7000, { label: 'Undo', onClick: async () => {
+    for (const [old, list] of before) await invoke('history_annotate_many', { ids: list, field, value: old }).catch((e) => toast(String(e), 'error'));
+  } });
+}
+
+/** Loads entries one after another (their bodies can be big) and collects what `fn` returns. */
+export async function mapEntries(ids, fn) {
+  const out = [];
+  for (const id of ids) {
+    const e = await getEntry(id);
+    if (e) out.push(await fn(e, id));
+  }
+  return out;
+}
+
+export const MANY_TABS = 50;
+/** One Repeater tab per request. */
+export async function sendManyToRepeater(ids) {
+  if (ids.length > MANY_TABS) return toast(`That would open ${ids.length.toLocaleString()} Repeater tabs — select at most ${MANY_TABS}`, 'warn', 4000);
+  const n = await mapEntries(ids, (e) => emit('send:repeater', { target: e.target, text: toEditorText(e.request.raw), name: shortName(e.summary.method, e.summary.path) }));
+  if (n.length) sentTo('repeater', `${n.length} requests`);
+}
+
+/** Pins them all; when all of them are pinned already, unpins them. */
+export function togglePins(ids) {
+  const on = !ids.every(isPinned);
+  setPinned(ids, on);
+  if (ids.every((id) => isPinned(id) === on)) toast(`${on ? 'Pinned' : 'Unpinned'} ${ids.length.toLocaleString()} requests`, 'ok', 1500);
+}
+
 export const deleteEntries = (ids) => invoke('history_delete', { ids });
 
 export function showResponseInBrowser(id) {
@@ -412,8 +460,12 @@ export function itemText(e) {
   return `${e.url}\n\n===== REQUEST =====\n${e.request.raw}\n\n===== RESPONSE =====\n${e.response ? e.response.raw : '(no response)'}\n`;
 }
 
-/** Shared keyboard shortcuts for any view showing history entries. */
+/** Shared keyboard shortcuts for any view showing history entries. `id`: one id or the selected ids. */
 export function entryShortcuts(e, id) {
+  if (Array.isArray(id)) {
+    if (id.length > 1) return manyShortcuts(e, id);
+    id = id[0];
+  }
   if (id == null) return false;
   if (e.key === 'Delete' && !e.target.closest('textarea, input')) {
     e.preventDefault();
@@ -427,4 +479,18 @@ export function entryShortcuts(e, id) {
   if (k === 'i') { e.preventDefault(); sendToIntruder(id); return true; }
   if (k === 'b') { e.preventDefault(); const on = togglePin(id); toast(on ? `Pinned #${id} to the top of History` : `Unpinned #${id}`, 'ok', 1500); return true; }
   return false;
+}
+
+function manyShortcuts(e, ids) {
+  if (e.key === 'Delete' && !e.target.closest('textarea, input')) {
+    e.preventDefault();
+    deleteEntries(ids);
+    return true;
+  }
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false;
+  const run = { r: () => sendManyToRepeater(ids), b: () => togglePins(ids), i: () => toast('Intruder takes one request at a time', 'info') }[e.key.toLowerCase()];
+  if (!run) return false;
+  e.preventDefault();
+  run();
+  return true;
 }

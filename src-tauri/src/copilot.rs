@@ -383,7 +383,7 @@ pub fn apply(text: &str, ops: &[Op], is_request: bool) -> Result<String, String>
 }
 
 /// Up to `n` "- old" / "+ new" lines.
-fn changes(a: &str, b: &str, n: usize) -> Vec<String> {
+pub(crate) fn changes(a: &str, b: &str, n: usize) -> Vec<String> {
     let al: Vec<&str> = a.lines().collect();
     let bl: Vec<&str> = b.lines().collect();
     let mut out = Vec::new();
@@ -401,7 +401,7 @@ fn changes(a: &str, b: &str, n: usize) -> Vec<String> {
     out
 }
 
-fn parse_ops(v: &Value) -> Vec<Op> {
+pub(crate) fn parse_ops(v: &Value) -> Vec<Op> {
     v.as_array()
         .map(|a| {
             a.iter()
@@ -451,7 +451,7 @@ pub fn parse_answer(answer: &str, text: &str, is_request: bool) -> (Vec<Suggesti
 
 // ============================================================================ asking the model
 
-const OPS_GUIDE: &str = r#"Each suggestion is a list of operations ("ops") that are applied to the real message:
+pub(crate) const OPS_GUIDE: &str = r#"Each suggestion is a list of operations ("ops") that are applied to the real message:
   {"op":"set_param","location":"query|body|json|cookie|header","name":"<name>","value":<new value>}   set or add a parameter (json: dotted path like "user.role" or "items.0.price", value may be any JSON type)
   {"op":"remove_param","location":"query|body|json|cookie|header","name":"<name>"}
   {"op":"set_header","name":"<Header-Name>","value":"<value>"}      set or add a header

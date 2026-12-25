@@ -14,6 +14,7 @@
 // NOTE: api.js listen(evt, cb) delivers the event *payload* directly to cb. Each backend event is a
 // (id, payload) tuple → a JS array [id, payload]; handlers destructure that, never `arg.payload`.
 import { h, toast, split, statusClass, contextMenu, copyText, esc } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditor } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -89,6 +90,7 @@ function setRunning(on) {
   runBtn.className = on ? 'btn danger' : 'btn primary';
   runBtn.append(iconEl(on ? 'stop' : 'crosshair'), on ? 'Stop' : META[mode].run);
   runBtn.title = on ? 'Stop after the current probe — the verdicts cover what already ran' : '';
+  table?.refreshEmpty();
 }
 
 function setStatus(text) {
@@ -228,7 +230,8 @@ function verdictLabel(v) {
 function renderVerdicts(report) {
   verdictEl.textContent = '';
   if (!report || !report.findings || !report.findings.length) {
-    verdictEl.append(h('div', { class: 'wc-vempty' }, running ? 'Probing…' : report?.note || 'Load a request and run the probes.'));
+    // before the first run the table below says "Not started yet"
+    if (running || report?.note) verdictEl.append(h('div', { class: 'wc-vempty' }, running ? 'Probing…' : report.note));
     return;
   }
   // summary strip: counts per verdict + the safe toggle
@@ -272,7 +275,7 @@ function focusLabel(label) {
 function showRow(row) {
   evidenceEl.textContent = '';
   if (!row) {
-    evidenceEl.append(h('div', { class: 'wc-ev-empty' }, 'Select a probe to see the exact request and the response headers.'));
+    evidenceEl.append(es.note(rows.length ? es.done('Select a probe', 'Its exact request and response headers show here.') : running ? es.busy('', 'Waiting for the first result…') : es.idle('No probe sent yet')));
     return;
   }
   const chipCls = row.stage === 'confirm' ? 'test' : row.stage === 'probe' ? 'ctl' : 'base';
@@ -401,7 +404,7 @@ export function init(root) {
     ],
     sort: { key: 'id', dir: 1 },
     storeKey: 'cache',
-    empty: 'Load a request and run the probes',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Load a cacheable request above, then press ' + META[mode].run + '.', 'layers')),
     onSelect: showRow,
     onContext: rowMenu,
     rowClass: (r) => (r.persisted ? 'wc-row-hot' : r.reflected ? 'wc-row-warm' : ''),
@@ -411,6 +414,7 @@ export function init(root) {
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Probes'), statusEl, reportBtn),
     table.el);
   evidenceEl = h('div', { class: 'card wc-evidence' });
+  table.link(() => { if (table.selectedId == null) showRow(null); });
   showRow(null);
 
   const bottom = split([resultsCard, evidenceEl], { dir: 'h', key: 'wc-h', initial: 0.62, min: 300 });

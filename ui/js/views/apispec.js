@@ -2,6 +2,7 @@
 // inferred types, JSON schemas, auth schemes and (masked) examples. Export it for the report, or
 // send an endpoint's real request to Repeater / Fuzzer, or run the Auth matrix on endpoints.
 import { h, toast, split, debounce, esc, toggleSwitch, contextMenu, copyText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { VTable } from '../vtable.js';
 import { invoke } from '../api.js';
@@ -86,7 +87,7 @@ function renderDetail() {
   }
   detailEl.textContent = '';
   const e = selected;
-  if (!e) { detailEl.append(h('div', { class: 'as-empty' }, result ? 'Select an endpoint.' : 'Generate the spec from your history.')); return; }
+  if (!e) { detailEl.append(es.note(result?.endpoints.length ? 'Select an endpoint' : es.idle('Nothing to show yet'))); return; }
   const op = e.operation || {};
   const params = op.parameters || [];
   detailEl.append(
@@ -166,7 +167,8 @@ export function init(root) {
     ],
     sort: { key: 'path', dir: 1 },
     storeKey: 'apispec',
-    empty: 'Generate the spec from your history',
+    empty: () => (!result ? es.idle('Not generated yet', 'Press Generate spec to build an OpenAPI document from the traffic in History.', 'file')
+      : result.endpoints.length ? es.noMatch() : es.done('No API endpoints found', 'Only JSON, XML and form traffic counts. Browse the app, then generate again.', 'file')),
     onSelect: (r) => { selected = result.endpoints.find((e) => e.key === r.key); tab = 'operation'; renderDetail(); },
     onContext: (r, ev) => rowMenu(result.endpoints.find((e) => e.key === r.key), ev),
   });
@@ -177,7 +179,7 @@ export function init(root) {
     h('button', { 'data-t': 'spec', onclick: () => { tab = 'spec'; renderDetail(); } }, 'Full spec'));
   const fmtSeg = h('div', { class: 'seg' }, ['yaml', 'json'].map((f) => h('button', { class: f === fmt ? 'on' : '', onclick: (ev) => { fmt = f; fmtSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === ev.currentTarget)); tab = 'spec'; renderDetail(); } }, f.toUpperCase())));
   detailEl = h('div', { class: 'as-detail' });
-  specEl = h('textarea', { class: 'textarea as-spec', readonly: true, spellcheck: 'false', hidden: true });
+  specEl = h('textarea', { class: 'textarea as-spec', readonly: true, spellcheck: 'false', hidden: true, placeholder: 'Not generated yet' });
   const right = h('div', { class: 'card as-right' }, h('div', { class: 'card-head' }, tabSeg, h('div', { class: 'spacer' }), fmtSeg), h('div', { class: 'card-body as-right-body' }, detailEl, specEl));
 
   root.append(h('div', { class: 'as-page' }, top, split([list, right], { dir: 'h', key: 'apispec-h', initial: 0.55 })));

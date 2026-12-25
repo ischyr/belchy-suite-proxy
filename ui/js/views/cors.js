@@ -2,6 +2,7 @@
 // reflects into Access-Control-Allow-Origin (and whether credentials are allowed). HTTP goes
 // through the Repeater send; verdicts are computed from the response's ACA-* headers.
 import { h, toast, split, parseUrlTarget, statusClass, originOf } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { invoke } from '../api.js';
@@ -16,6 +17,7 @@ let rows = [];
 let selIdx = -1;
 let running = false;
 let stop = false;
+const PICK = 'Select a result';
 
 const SEV = { crit: ['Critical', 'red'], high: ['High', 'red'], med: ['Medium', 'yellow'], info: ['Info', 'blue'], none: ['—', ''] };
 
@@ -101,8 +103,8 @@ async function run() {
   runBtn.querySelector('span').textContent = 'Stop';
   rows = [];
   selIdx = -1;
-  sentPane.setEmpty('Testing…');
-  respPane.setEmpty('Testing…');
+  sentPane.setEmpty(PICK);
+  respPane.setEmpty(PICK);
   render();
   const list = variants();
   const job = startJob({ kind: 'cors', title: 'CORS test', target: originOf(target), view: 'cors', total: list.length, unit: 'origins', onStop: () => { stop = true; }, stopped: () => stop });
@@ -128,6 +130,7 @@ async function run() {
     running = false;
     runBtn.replaceChild(iconEl('globe'), runBtn.firstChild);
     runBtn.querySelector('span').textContent = 'Run CORS test';
+    if (!rows.length) render();
     selectWorst();
   }
 }
@@ -157,11 +160,18 @@ async function probePreflight(origin, kind) {
 
 function render() {
   tableEl.textContent = '';
+  const wait = rows.length ? null : running ? 'busy' : 'idle';
+  sentPane.setWaiting(wait);
+  respPane.setWaiting(wait);
   const vuln = rows.filter((r) => r.sev === 'crit' || r.sev === 'high' || r.sev === 'med').length;
   countEl.textContent = rows.length ? `${rows.length} tested${vuln ? ` · ${vuln} issue${vuln === 1 ? '' : 's'}` : ''}` : '';
   const head = h('div', { class: 'cors-thead' },
     h('span', { class: 'cors-origin' }, 'Origin'), h('span', { class: 'cors-badge' }, 'Status'),
     h('span', { class: 'cors-acao' }, 'ACA-Origin'), h('span', { class: 'cors-creds' }, 'Creds'), h('span', { class: 'cors-verdict' }, 'Verdict'));
+  if (wait) {
+    tableEl.append(es.note(running ? es.busy() : es.idle('Not started yet', 'Press Run CORS test to see which Origins the server reflects into Access-Control-Allow-Origin.', 'globe')));
+    return;
+  }
   tableEl.append(head);
   rows.forEach((r, i) => {
     const row = h('div', { class: 'cors-row sev-' + (r.sev || 'none') + (i === selIdx ? ' sel' : ''), title: r.desc },
@@ -234,17 +244,19 @@ export function init(root) {
       h('div', { class: 'dim', style: { fontSize: '12px', marginBottom: '6px' } }, 'Belchy auto-tests: legit, null, arbitrary, prefix/suffix, subdomain, port and scheme variants of the target host.'),
       customTa));
 
-  tableEl = h('div', { class: 'cors-table', tabindex: '0' }, h('div', { class: 'mac-empty' }, 'Run the test to see which Origins the server reflects into Access-Control-Allow-Origin.'));
+  tableEl = h('div', { class: 'cors-table', tabindex: '0' });
   tableEl.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     select(Math.max(0, Math.min(rows.length - 1, selIdx + (e.key === 'ArrowDown' ? 1 : -1))));
   });
   // what was actually sent for the selected probe (Origin set, preflight method/headers), above its response
-  sentPane = createMessagePane({ title: 'Request sent', empty: 'Pick a row to see the request that was sent', storeKey: 'cors-sent',
+  sentPane = createMessagePane({ title: 'Request sent', empty: PICK, storeKey: 'cors-sent',
     menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', target: () => target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Run the test and pick a row', storeKey: 'cors-resp', renderable: true,
-    menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response' }) });
+  respPane = createMessagePane({ title: 'Response', empty: PICK, storeKey: 'cors-resp', renderable: true,
+    menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => target }) });
+
+  render();
 
   const top = split([reqPane.el, originsCard], { dir: 'h', key: 'cors-top', initial: 0.62 });
   const exchange = split([sentPane.el, respPane.el], { dir: 'v', key: 'cors-exchange', initial: 0.46 });

@@ -5,6 +5,7 @@
 // technology, TLS certificate names, screenshot; grouped by product; certificate host names that
 // weren't in the targets listed separately.
 import { h, toast, split, debounce, statusClass, esc, toggleSwitch, confirmDialog, contextMenu, copyText, fmtBytes, store, save } from '../util.js';
+import * as es from '../emptystate.js';
 import { mount as mountUrlx } from './urlextract.js';
 import { iconEl } from '../icons.js';
 import { createMessagePane } from '../editor.js';
@@ -358,6 +359,9 @@ function passes(s) {
   return true;
 }
 
+const live = () => ['running', 'screenshots'].includes(cur?.summary.state);
+const noServices = () => (live() ? es.busy('Web services are listed here as they answer.') : es.done('No web services found', 'Nothing answered on the ports that were tried.', 'radar'));
+
 function renderRun() {
   if (!cur) return;
   renderHead();
@@ -405,7 +409,7 @@ function renderGallery(list) {
     galleryEl.append(card);
     galleryObserver.observe(card);
   }
-  if (!list.length) galleryEl.append(h('div', { class: 'mac-empty' }, 'No services match.'));
+  if (!list.length) galleryEl.append(es.note(cur?.services.length ? es.noMatch() : noServices()));
 }
 
 // ---------------------------------------------------------------- one service
@@ -417,8 +421,8 @@ async function showService(s) {
   detailShot.replaceChildren();
   detailFacts.replaceChildren();
   if (!s) {
-    detailFacts.append(h('div', { class: 'mac-empty' }, 'Select a service'));
-    respPane.setEmpty('');
+    detailFacts.append(es.note(cur?.services.length ? 'Select a service' : es.idle('Nothing to show yet')));
+    respPane.setEmpty('Select a service');
     return;
   }
   const actions = h('div', { class: 'sc-actions' },
@@ -526,7 +530,7 @@ export function init(root) {
     ],
     sort: { key: 'product', dir: 1 },
     storeKey: 'estate-services',
-    empty: 'No web services found (yet)',
+    empty: () => (cur?.services.length ? es.noMatch() : noServices()),
     onSelect: (s) => showService(s),
     onContext: (s, e) => contextMenu(e.clientX, e.clientY, [
       { header: s.url },
@@ -546,7 +550,7 @@ export function init(root) {
     ],
     sort: { key: 'name', dir: 1 },
     storeKey: 'estate-hosts',
-    empty: 'No certificate names',
+    empty: () => (cur?.hostnames.length ? es.noMatch() : live() ? es.busy('Host names from TLS certificates are listed here.') : es.done('No certificate names', 'No certificate named a host.', 'radar')),
     onContext: (x, e) => contextMenu(e.clientX, e.clientY, [
       { header: x.name },
       { label: 'Add to scope', action: () => addToScope(x.name) },
@@ -561,7 +565,7 @@ export function init(root) {
     h('div', { class: 'sc-views' }, svcTable.el, galleryEl, hostTable.el));
   detailShot = h('div', { class: 'sc-shotbox' });
   detailFacts = h('div', { class: 'sc-facts' });
-  respPane = createMessagePane({ title: 'Response', empty: '', storeKey: 'estate-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => (selService ? targetOf(selService) : null) }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a service', storeKey: 'estate-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => (selService ? targetOf(selService) : null) }) });
   detailEl = h('div', { class: 'card sc-detail' }, h('div', { class: 'sc-detail-top' }, detailShot, detailFacts), respPane.el);
   resultEl = h('div', { class: 'sc-result', hidden: true }, h('div', { class: 'card sc-headcard' }, headEl), split([listCard, detailEl], { dir: 'h', key: 'estate-h', initial: 0.66 }));
 

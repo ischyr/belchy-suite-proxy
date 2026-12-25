@@ -1,6 +1,7 @@
 // Wordlist library: categorised payload/wordlist files, with a few bundled starters.
 // Import your own (e.g. SecLists), preview, and load into the Fuzzer / Intruder.
 import { h, toast, fmtBytes, confirmDialog, formDialog, copyText, modal } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditor } from '../editor.js';
 import { invoke } from '../api.js';
@@ -34,7 +35,7 @@ function renderList() {
   countEl.textContent = lists.length ? `${lists.length} list${lists.length === 1 ? '' : 's'}` : '';
   listEl.textContent = '';
   if (!lists.length) {
-    listEl.append(h('div', { class: 'mac-empty' }, 'No wordlists. Import one, or create a new list.'));
+    listEl.append(es.note(es.idle('No wordlists yet', 'Import one, or create a new list.', 'wordlist'), 'sm'));
     return;
   }
   const cats = [...new Set(lists.map((w) => w.category))].sort();

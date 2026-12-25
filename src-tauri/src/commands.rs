@@ -380,6 +380,24 @@ pub async fn history_annotate(eng: Eng<'_>, id: u64, field: String, value: Strin
     Ok(())
 }
 
+/// The same change on several history entries at once.
+#[tauri::command]
+pub async fn history_annotate_many(eng: Eng<'_>, ids: Vec<u64>, field: String, value: String) -> Res<()> {
+    if !matches!(field.as_str(), "highlight" | "comment") {
+        return Err(format!("unknown field {field}"));
+    }
+    let value = value.trim().to_string();
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for id in ids {
+            let v = value.clone();
+            e.update_entry(id, |x| if field == "highlight" { x.highlight = (!v.is_empty()).then_some(v) } else { x.comment = v });
+        }
+    })
+    .await
+    .map_err(err)
+}
+
 /// Shows a save dialog and writes `content` to the chosen file.
 #[tauri::command]
 pub async fn save_text(app: AppHandle, name: String, content: String) -> Res<Option<String>> {
@@ -3181,6 +3199,150 @@ pub async fn copilot_suggest(eng: Eng<'_>, kind: String, target: Target, text: S
         .unwrap_or((None, String::new()));
     let request = if kind == "response" { request } else { None };
     crate::copilot::suggest(eng.inner(), &kind, &target, &text, request, Some(note), fresh.unwrap_or(false)).await.map_err(|e| format!("{e:#}"))
+}
+
+/// "Explain this block": what a selected piece of a message means, the likely technology behind it
+/// and three things to try next (as real edits of the request where possible).
+#[tauri::command]
+pub async fn explain_block(eng: Eng<'_>, block: crate::explain::Block, fresh: Option<bool>) -> Res<crate::explain::Explanation> {
+    crate::guard!(strong);
+    crate::license::require(crate::license::Feature::Assistant)?;
+    crate::explain::explain(eng.inner(), block, fresh.unwrap_or(false)).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Payload helper: a filter described in words → its rules and payloads checked against them.
+#[tauri::command]
+pub async fn payload_generate(eng: Eng<'_>, ask: crate::payloadhelp::Ask, fresh: Option<bool>) -> Res<crate::payloadhelp::PayloadSet> {
+    crate::guard!(strong);
+    crate::license::require(crate::license::Feature::Assistant)?;
+    crate::payloadhelp::generate(eng.inner(), ask, fresh.unwrap_or(false)).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Checks (payload, note) pairs against filter rules. No AI involved.
+#[tauri::command]
+pub async fn payload_check(eng: Eng<'_>, rules: crate::payloadhelp::Rules, payloads: Vec<(String, String)>) -> Res<Vec<crate::payloadhelp::Item>> {
+    crate::payloadhelp::check(&rules, &payloads, crate::payloadhelp::oob_sample(&eng).as_deref())
+}
+
+/// Opens a web page (an advisory, an exploit's page) in the user's own browser.
+#[tauri::command]
+pub async fn open_link(url: String) -> Res<()> {
+    crate::guard!();
+    // one plain web address: it is handed to the system as a single argument, without a shell
+    let ok = (url.starts_with("https://") || url.starts_with("http://")) && url.len() < 1000 && url.bytes().all(|c| c.is_ascii_graphic() && !matches!(c, b'"' | b'<' | b'>' | b'^' | b'`' | b'\\' | b'|'));
+    if !ok {
+        return Err("This is not a web address that can be opened.".into());
+    }
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32.exe").arg("url.dll,FileProtocolHandler").arg(&url).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(&url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    r.map(|_| ()).map_err(|e| format!("The browser could not be opened: {e}"))
+}
+
+// ---- known vulnerabilities by version (AI feature, offline CVE list) ----------
+
+fn cve_ok() -> Res<()> {
+    crate::guard!(strong);
+    crate::license::require(crate::license::Feature::Assistant)
+}
+
+async fn cve_do<T: Send + 'static>(eng: Eng<'_>, f: impl FnOnce(&crate::engine::Engine) -> anyhow::Result<T> + Send + 'static) -> Res<T> {
+    cve_ok()?;
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || f(&e)).await.map_err(err)?.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn cve_view(eng: Eng<'_>) -> Res<crate::cvescan::View> {
+    cve_do(eng, crate::cvescan::view).await
+}
+
+#[tauri::command]
+pub async fn cve_matches(eng: Eng<'_>, id: String) -> Res<Vec<crate::cvescan::MatchView>> {
+    cve_do(eng, move |e| crate::cvescan::component_matches(e, &id)).await
+}
+
+#[tauri::command]
+pub async fn cve_start(eng: Eng<'_>, options: crate::cvescan::Options) -> Res<u64> {
+    cve_ok()?;
+    crate::cvescan::start(eng.inner(), options).map_err(|e| format!("{e:#}"))
+}
+
+/// Asks the AI about the next CVEs of one component.
+#[tauri::command]
+pub async fn cve_review(eng: Eng<'_>, id: String) -> Res<usize> {
+    cve_ok()?;
+    crate::cvescan::review_more(eng.inner(), &id).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn cve_put(eng: Eng<'_>, id: Option<String>, host: String, name: String, version: String, key: String) -> Res<String> {
+    cve_do(eng, move |e| crate::cvescan::put(e, id, &host, &name, &version, &key)).await
+}
+
+#[tauri::command]
+pub async fn cve_remove(eng: Eng<'_>, ids: Vec<String>) -> Res<()> {
+    cve_do(eng, move |e| Ok(crate::cvescan::remove(e, &ids))).await
+}
+
+#[tauri::command]
+pub async fn cve_search(eng: Eng<'_>, name: String) -> Res<Vec<crate::cvescan::Candidate>> {
+    cve_do(eng, move |e| crate::cvescan::search(e, &name)).await
+}
+
+#[tauri::command]
+pub async fn cve_issue(eng: Eng<'_>, id: String, cves: Vec<String>) -> Res<Option<u64>> {
+    cve_do(eng, move |e| crate::cvescan::create_issue(e, &id, &cves)).await
+}
+
+#[tauri::command]
+pub async fn cve_templates(eng: Eng<'_>, ids: Vec<String>) -> Res<std::collections::HashMap<String, String>> {
+    cve_do(eng, move |e| Ok(crate::cvescan::templates(e, &ids))).await
+}
+
+#[tauri::command]
+pub async fn cve_list(eng: Eng<'_>) -> Res<crate::cvescan::ListInfo> {
+    cve_do(eng, crate::cvescan::list_info).await
+}
+
+#[tauri::command]
+pub async fn cve_list_update(eng: Eng<'_>) -> Res<u64> {
+    cve_ok()?;
+    crate::cvescan::update(eng.inner()).map_err(|e| format!("{e:#}"))
+}
+
+/// Takes a list from a file (`path`: None asks for it). False: nothing was picked.
+#[tauri::command]
+pub async fn cve_list_import(app: AppHandle, eng: Eng<'_>, path: Option<String>) -> Res<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    cve_do(eng, move |e| {
+        let p = match path {
+            Some(p) => std::path::PathBuf::from(p),
+            None => match app.dialog().file().set_title("Import a CVE list").add_filter("Belchy CVE list", &["bin"]).blocking_pick_file() {
+                Some(f) => f.into_path()?,
+                None => return Ok(false),
+            },
+        };
+        crate::cvescan::import(e, &p).map(|_| true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cve_list_export(app: AppHandle, eng: Eng<'_>, path: Option<String>) -> Res<bool> {
+    use tauri_plugin_dialog::DialogExt;
+    cve_do(eng, move |e| {
+        let p = match path {
+            Some(p) => std::path::PathBuf::from(p),
+            None => match app.dialog().file().set_title("Save the CVE list").set_file_name("belchy-cve-list.bin").blocking_save_file() {
+                Some(f) => f.into_path()?,
+                None => return Ok(false),
+            },
+        };
+        crate::cvescan::export(e, &p).map(|_| true)
+    })
+    .await
 }
 
 /// Ctrl+K natural-language command → a plan of runnable steps (nothing runs here; the UI shows

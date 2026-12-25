@@ -6,11 +6,14 @@
 //  • comments and highlights on result rows
 // All "send to …" actions go through `send(kind, payload)` so each host window can route them.
 import { h, split, throttle, statusClass, esc, fmtBytes, contextMenu, copyText, toEditorText, debounce, modal, formDialog, toast } from './util.js';
+import * as es from './emptystate.js';
 import { iconEl, icon } from './icons.js';
 import { VTable } from './vtable.js';
 import { createMessagePane, requestUrl } from './editor.js';
 import { invoke } from './api.js';
 import { categoryName } from './fuzzpayloads.js';
+import { paneBlock } from './explainblock.js';
+import { featureOn } from './edition.js';
 
 const GREP_KEY = 'belchy.intruder.grep';
 const HIGHLIGHTS = [['red', '#ef6461'], ['orange', '#f0963c'], ['yellow', '#e8c46a'], ['green', '#59c47d'], ['cyan', '#5fd1d6'], ['blue', '#6cb6ff'], ['magenta', '#c478f0'], ['gray', '#a0a0aa']];
@@ -170,7 +173,9 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
     columns: [...allBase(), ...grepColumns()],
     sort: { key: 'idx', dir: 1 },
     storeKey: storePrefix + '-results',
-    empty: 'Start an attack to see results',
+    empty: () => (!attack ? es.idle('Not started yet', `Fill in Configure, then press ${fuzz ? 'Start fuzzing' : 'Start attack'}. Every request and response is listed here.`, fuzz ? 'crosshair' : 'intruder')
+      : attack.rows.length ? es.noMatch()
+        : attack.finished ? es.done('No results', 'The run ended before any request was sent.') : es.busy()),
     onSelect: (r) => loadResult(r),
     onContext: (r, e) => rowMenu(r, e),
     rowClass: (r) => (r.highlight ? 'hl-' + r.highlight : '') + (r.error ? ' err' : '') + (r.finding ? ' found' : ''),
@@ -179,6 +184,8 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
   const targetOf = () => (attack ? attack.target : null);
   const reqPane = createMessagePane({ title: 'Request', empty: 'Select a result to see the request', storeKey: storePrefix + '-req', menu: (e) => paneMenu(e, reqPane, 'request') });
   const respPane = createMessagePane({ title: 'Response', empty: 'Select a result to see the response', storeKey: storePrefix + '-resp', renderable: true, menu: (e) => paneMenu(e, respPane, 'response') });
+
+  table.link(reqPane, respPane);
 
   const tableCard = h('div', { class: 'card' }, head, filterBar, table.el);
   const messages = split([reqPane.el, respPane.el], { dir: 'h', key: storePrefix + '-res-h' });
@@ -406,10 +413,13 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
     if (!v) return;
     const sel = pane.editor.selection().text;
     const raw = toEditorText(v.raw);
+    const explain = (anchor) => send('explain', { block: paneBlock(pane, { kind, target: targetOf() }), anchor: anchor && { left: anchor.left, width: anchor.width } });
+    if (e.explain) return explain(e.anchor);
     contextMenu(e.clientX, e.clientY, [
       kind === 'request' && targetOf() && { label: 'Send to Repeater', action: () => send('repeater', { target: targetOf(), text: raw, name: 'Intruder' }) },
       kind === 'request' && targetOf() && { label: 'Send to Intruder', action: () => send('intruder', { target: targetOf(), text: raw }) },
       kind === 'request' && targetOf() && { label: 'Send to Macros', action: () => send('macros', { target: targetOf(), text: raw, name: 'Intruder' }) },
+      { label: `Explain ${sel.trim() ? 'the selection' : `this ${kind}`}`, disabled: !featureOn('assistant'), hint: featureOn('assistant') ? 'Alt+E' : 'Pro', action: () => explain(pane.el.getBoundingClientRect()) },
       { label: 'Send to Comparer', action: () => send('comparer', { text: raw, label: `intruder ${kind}` }) },
       { label: sel ? 'Send selection to Decoder' : 'Send to Decoder', action: () => send('decoder', { text: sel || toEditorText(v.pretty) }) },
       sel && kind === 'response' && { label: 'Filter results by selection', action: () => { termIn.value = sel; filter.term = sel; filter.regex = false; regexBtn.classList.remove('on'); filterChanged(); } },

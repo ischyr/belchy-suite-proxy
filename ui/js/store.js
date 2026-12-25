@@ -58,6 +58,17 @@ export function deleteRows(ids) {
   state.index = new Map(state.rows.map((r, i) => [r.id, i]));
 }
 
+/** Rows back from the trash: they were deleted or cleared here, so new-row updates would skip them. */
+export function restoreRows(list) {
+  for (const r of list) {
+    deleted.delete(r.id);
+    if (r.id < state.minId) state.minId = r.id;
+  }
+  const have = new Set(list.map((r) => r.id));
+  state.rows = [...state.rows.filter((r) => !have.has(r.id)), ...list].sort((a, b) => a.id - b.id);
+  state.index = new Map(state.rows.map((r, i) => [r.id, i]));
+}
+
 export function isDeleted(id) {
   return deleted.has(id);
 }

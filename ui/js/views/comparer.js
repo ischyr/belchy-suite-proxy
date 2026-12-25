@@ -1,6 +1,7 @@
 // Comparer: line diff from the backend, enriched in the UI with intra-line (word/char)
 // highlighting, a side-by-side or unified view, and change stats.
 import { h, toast, split } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke } from '../api.js';
 import { on } from '../store.js';
@@ -59,9 +60,11 @@ function groupRows(lines) {
 
 function ln(v) { return h('span', { class: 'cmp-ln' }, v == null ? '' : String(v)); }
 
+const blankNote = () => es.note(es.idle('Nothing compared yet', 'Right-click two requests or responses › Send to Comparer, or paste them above, then press Compare.', 'comparer'));
+
 function renderDiff() {
   out.textContent = '';
-  if (!lastDiff) return;
+  if (!lastDiff) return void out.append(blankNote());
   const rows = groupRows(lastDiff.lines);
   let wordChanges = 0;
   const grid = h('div', { class: 'cmp-diff ' + (mode === 'side' ? 'cmp-side' : 'cmp-unified') });
@@ -124,7 +127,7 @@ export function init(root) {
   b = h('textarea', { class: 'textarea mono', spellcheck: 'false', placeholder: 'Item 2' });
   labelA = h('span', { class: 'dim', style: { fontSize: '12px' } });
   labelB = h('span', { class: 'dim', style: { fontSize: '12px' } });
-  out = h('div', { class: 'diff cmp-out' }, h('div', { class: 'faint', style: { padding: '12px' } }, 'Send two requests/responses here (right-click in history) and press Compare.'));
+  out = h('div', { class: 'diff cmp-out' }, blankNote());
   summary = h('span', { class: 'row', style: { gap: '4px' } });
 
   const seg = (opts, get, set) => {
@@ -138,7 +141,7 @@ export function init(root) {
   const toolbar = h('div', { class: 'toolbar' },
     h('button', { class: 'btn primary', onclick: compare }, iconEl('comparer'), 'Compare'),
     h('button', { class: 'btn', onclick: () => { [a.value, b.value] = [b.value, a.value]; [labelA.textContent, labelB.textContent] = [labelB.textContent, labelA.textContent]; if (lastDiff) compare(); } }, iconEl('swap'), 'Swap'),
-    h('button', { class: 'btn ghost', onclick: () => { a.value = b.value = ''; labelA.textContent = labelB.textContent = ''; out.textContent = ''; summary.textContent = ''; lastDiff = null; } }, iconEl('trash'), 'Clear'),
+    h('button', { class: 'btn ghost', onclick: () => { a.value = b.value = ''; labelA.textContent = labelB.textContent = ''; summary.textContent = ''; lastDiff = null; renderDiff(); } }, iconEl('trash'), 'Clear'),
     h('div', { class: 'sep' }), modeSeg, granSeg,
     h('div', { class: 'spacer' }), summary);
 

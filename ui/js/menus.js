@@ -1,6 +1,6 @@
 // Right-click menus (Burp-style) for history rows, request editors and message viewers.
 import { invoke } from './api.js';
-import { rowById } from './store.js';
+import { rowById, state } from './store.js';
 import { contextMenu, copyText, readClipboard, toast, store, save, formDialog, confirmDialog, modal, h, toEditorText, originOf } from './util.js';
 import { createJwtEditor, findJwt } from './jwteditor.js';
 import {
@@ -10,7 +10,7 @@ import {
   sendToOrganizer, sendRequestToOrganizer, sendToAccessControl, sendRequestToAccessControl,
   sendToBypasser, sendRequestToBypasser, sendToMinimizer, sendRequestToMinimizer, sendToSmuggle, sendRequestToSmuggle, sendToCache, sendRequestToCache, extractToWordlist, sendRequestToCors,
   sendToAssistant, sendRequestToAssistant, sendToRateLimit, sendRequestToRateLimit, sendTargetsToNuclei,
-  sendToSoap, sendRequestToSoap, sendToXxe, sendRequestToXxe, sendToParamMiner, sendRequestToParamMiner, sendToUpload, sendRequestToUpload, runAuthMatrix, autopilotEntry, autopilotRequest, aiscanEntry, aiscanRequest,
+  sendToSoap, sendRequestToSoap, sendToXxe, sendRequestToXxe, sendToParamMiner, sendRequestToParamMiner, sendToUpload, sendRequestToUpload, runAuthMatrix, annotateMany, mapEntries, sendManyToRepeater, togglePins, MANY_TABS, saveSettings, autopilotEntry, autopilotRequest, aiscanEntry, aiscanRequest,
 } from './actions.js';
 import { featureOn } from './edition.js';
 import { emit } from './store.js';
@@ -22,6 +22,15 @@ import { openClickjackPoc } from './clickjack.js';
 import { openRedirectTester } from './openredirect.js';
 import { openSnapshotDialog } from './snapshot.js';
 import { isPinned, togglePin } from './pins.js';
+import { blockOf, paneBlock } from './explainblock.js';
+import { explainBlock } from './explain.js';
+import { openPayloadHelp } from './payloadhelp.js';
+
+/** "Explain …" for a message menu. `run()` opens the panel. */
+export function explainItem(what, run) {
+  const on = featureOn('assistant');
+  return { label: `Explain ${what}`, disabled: !on, hint: on ? 'Alt+E' : 'Pro', keywords: 'ai what does it mean error stack trace technology next steps', action: run };
+}
 
 // ---------------------------------------------------------------- history rows
 export function entryMenu(id, ev) {
@@ -37,6 +46,10 @@ export function entryItems(id) {
     row && { label: 'Add to scope', action: () => addToScope(row.host) },
     row && { label: 'Exclude from scope', action: () => addToScope(row.host, true) },
     { sep: true },
+    { ...explainItem('the response', async () => {
+      const e = await getEntry(id);
+      if (e?.response) explainBlock({ kind: 'response', selection: '', before: '', after: '', message: toEditorText(e.response.pretty || e.response.raw), request: toEditorText(e.request.raw), target: e.target });
+    }), hint: featureOn('assistant') ? '' : 'Pro', ...(row && row.length == null ? { disabled: true } : {}) },
     { label: 'Ask Assistant', action: () => sendToAssistant(id) },
     { label: 'Autopilot a parameter…', disabled: !featureOn('assistant'), hint: featureOn('assistant') ? '' : 'Pro', action: () => autopilotEntry(id) },
     { label: 'AI scan this request', disabled: !featureOn('assistant'), hint: featureOn('assistant') ? '' : 'Pro', action: () => aiscanEntry(id) },
@@ -80,11 +93,7 @@ export function entryItems(id) {
     { label: row && row.comment ? 'Edit comment' : 'Add comment', action: () => editComment(id) },
     {
       label: 'Highlight',
-      submenu: [
-        ...HIGHLIGHTS.map(([name, color]) => ({ label: name[0].toUpperCase() + name.slice(1), swatch: color, checked: row && row.highlight === name, action: () => annotate(id, 'highlight', name) })),
-        { sep: true },
-        { label: 'None', action: () => annotate(id, 'highlight', '') },
-      ],
+      submenu: highlightItems(row && row.highlight, (name) => annotate(id, 'highlight', name)),
     },
     { label: isPinned(id) ? 'Unpin from History' : 'Pin to the top of History', hint: 'Ctrl+B', keywords: 'pin star bookmark favourite', action: () => togglePin(id) },
     { label: 'Delete item', hint: 'Del', action: () => deleteEntries([id]) },
@@ -97,6 +106,68 @@ export function entryItems(id) {
     { label: 'Copy response', disabled: row && row.length == null, action: async () => { const e = await getEntry(id); e.response && copyText(e.response.raw); } },
     { label: 'Save item', action: async () => { const e = await getEntry(id); saveText(`belchy-item-${id}.txt`, itemText(e)); } },
   ];
+}
+
+/** Highlight colours as menu rows; `set(name)` gets '' for "None". */
+export function highlightItems(current, set) {
+  return [
+    ...HIGHLIGHTS.map(([name, color]) => ({ label: name[0].toUpperCase() + name.slice(1), swatch: color, checked: current === name, action: () => set(name) })),
+    { sep: true },
+    { label: 'None', action: () => set('') },
+  ];
+}
+
+const SAVE_MAX = 500;
+/** What can be done with several History rows at once (right-click menu, selection bar, Ctrl+K). */
+export function entriesItems(ids) {
+  const rows = ids.map(rowById).filter(Boolean);
+  const n = rows.length;
+  const hosts = [...new Set(rows.map((r) => r.host))];
+  const ai = featureOn('assistant');
+  const tooMany = (max) => (n > max ? { disabled: true, hint: `up to ${max}` } : {});
+  const entries = (fn) => mapEntries(ids, fn);
+  const allOf = (get) => (rows.every((r) => get(r) === get(rows[0])) ? get(rows[0]) : null);
+  const scope = async (exclude) => {
+    const pats = hosts.map((x) => (exclude ? '!' : '') + x).filter((p) => !state.settings.scope.includes(p));
+    if (!pats.length) return toast('Already in the scope rules', 'info');
+    if (await saveSettings((s) => ({ scope: [...s.scope, ...pats] }))) toast(`${exclude ? 'Excluded' : 'Added'} ${pats.length} host${pats.length === 1 ? '' : 's'} ${exclude ? 'from' : 'to'} scope`, 'ok');
+  };
+  return [
+    { header: `${n.toLocaleString()} requests selected` },
+    { label: 'Send to Repeater', hint: n > MANY_TABS ? `up to ${MANY_TABS}` : 'Ctrl+R', disabled: n > MANY_TABS, action: () => sendManyToRepeater(ids) },
+    { label: 'Send to Macros', ...tooMany(MANY_TABS), action: async () => { for (const id of ids) await sendToMacros(id); } },
+    { label: 'Send to Organizer', ...tooMany(SAVE_MAX), action: async () => { for (const id of ids) await sendToOrganizer(id); } },
+    n === 2 && { label: 'Compare the two requests', action: async () => { await sendToComparer(ids[0], 'request'); await sendToComparer(ids[1], 'request'); } },
+    n === 2 && { label: 'Compare the two responses', disabled: rows.some((r) => r.length == null), action: async () => { await sendToComparer(ids[0], 'response'); await sendToComparer(ids[1], 'response'); } },
+    { sep: true },
+    { label: 'Run active checks', ...tooMany(SAVE_MAX), action: async () => runActiveChecks(await entries((e) => ({ target: e.target, request: e.request.raw }))) },
+    { label: 'Run Auth matrix on these requests', disabled: !featureOn('auth_matrix'), hint: featureOn('auth_matrix') ? '' : 'Pro', action: () => runAuthMatrix(ids) },
+    { label: 'AI scan these requests', disabled: !ai || n > MANY_TABS, hint: !ai ? 'Pro' : n > MANY_TABS ? `up to ${MANY_TABS}` : '', action: () => aiscanEntry(ids) },
+    { sep: true },
+    { label: 'Highlight', submenu: highlightItems(allOf((r) => r.highlight), (name) => annotateMany(ids, 'highlight', name)) },
+    { label: 'Comment…', action: () => editComments(ids) },
+    { label: ids.every(isPinned) ? 'Unpin from History' : 'Pin to the top of History', hint: 'Ctrl+B', action: () => togglePins(ids) },
+    { label: `Add ${hosts.length === 1 ? hosts[0] : `${hosts.length} hosts`} to scope`, action: () => scope(false) },
+    { label: `Exclude ${hosts.length === 1 ? hosts[0] : `${hosts.length} hosts`} from scope`, action: () => scope(true) },
+    { label: `Delete ${n.toLocaleString()} items`, hint: 'Del', danger: true, action: () => deleteEntries(ids) },
+    { sep: true },
+    { label: 'Copy URLs', action: () => copyText([...new Set(rows.map((r) => `${originOf(r)}${r.path}${r.query ? '?' + r.query : ''}`))].join('\n')) },
+    { label: 'Copy as curl commands', ...tooMany(SAVE_MAX), action: async () => copyText((await entries((e) => toCurl(e.url, e.request.raw))).join('\n\n')) },
+    { label: 'Save items', ...tooMany(SAVE_MAX), action: async () => saveText(`belchy-${n}-items.txt`, (await entries((e, id) => `######## #${id} ########\n${itemText(e)}`)).join('\n')) },
+  ];
+}
+
+/** Right-click on the table: the menu of one row, or of everything that is selected. */
+export function rowsMenu(ids, ev) {
+  if (ids.length > 1) contextMenu(ev.clientX, ev.clientY, entriesItems(ids));
+  else entryMenu(ids[0], ev);
+}
+
+export async function editComments(ids) {
+  const have = new Set(ids.map((id) => rowById(id)?.comment || ''));
+  const mixed = have.size > 1;
+  const r = await formDialog('Comment', [{ key: 'c', label: `Comment for ${ids.length.toLocaleString()} requests${mixed ? ' — replaces the comments some of them have' : ''}`, value: mixed ? '' : [...have][0] }], { ok: 'Save' });
+  if (r) annotateMany(ids, 'comment', r.c.trim());
 }
 
 async function editComment(id) {
@@ -172,7 +243,7 @@ export const urlEncodeTyping = { get: () => store('urlEncodeTyping', false), set
 export function enableUrlEncodeTyping(editor) {
   let busy = false;
   editor.textarea.addEventListener('beforeinput', (e) => {
-    if (busy || e.inputType !== 'insertText' || !e.data || e.data.length !== 1 || !urlEncodeTyping.get()) return;
+    if (busy || editor.rawInsert || e.inputType !== 'insertText' || !e.data || e.data.length !== 1 || !urlEncodeTyping.get()) return;
     if (!TYPE_ENCODE.has(e.data)) return;
     e.preventDefault();
     busy = true;
@@ -187,7 +258,41 @@ export function enableUrlEncodeTyping(editor) {
  *       history() → [{text,response}] (optional), duplicate (Send to Repeater action)
  */
 export function requestEditorMenu(ev, opts) {
+  if (ev.explain) return explainRequest(opts, ev.anchor);
   contextMenu(ev.clientX, ev.clientY, requestEditorItems(opts));
+}
+
+/** A payload as it has to be written at this place of a request: URL-encoded in the request line and
+ *  in form bodies, escaped inside JSON, as it is elsewhere. {{oob}} stays: it is filled in on sending. */
+async function encodeFor(text, at, payload) {
+  const sep = text.indexOf('\n\n');
+  const type = (/^content-type:\s*([^;\r\n]+)/im.exec(sep < 0 ? text : text.slice(0, sep)) || [])[1] || '';
+  const inBody = sep >= 0 && at > sep;
+  if (at <= text.indexOf('\n') || (inBody && /x-www-form-urlencoded/i.test(type))) {
+    const parts = await Promise.all(payload.split('{{oob}}').map((p) => (p ? invoke('transform', { op: 'url-encode', input: p }) : '')));
+    return parts.join('{{oob}}');
+  }
+  if (inBody && /json/i.test(type)) return JSON.stringify(payload).slice(1, -1);
+  return payload;
+}
+
+/** Payload helper for a request editor: the selection (or the cursor) is where the payload goes. */
+function payloadHelpFor(opts, sel) {
+  const ed = opts.editor;
+  const text = ed.value;
+  const { start, end } = ed.selection();
+  // folded uploads shift positions: then the request goes along without a marked place
+  const at = sel && !ed.hasFolds();
+  openPayloadHelp({
+    target: opts.getTarget(),
+    request: at ? `${text.slice(0, start)}§${text.slice(start, end)}§${text.slice(end)}` : text,
+    insert: at && !ed.textarea.readOnly ? async (p) => ed.replaceRange(start, end, await encodeFor(text, start, p)) : null,
+  });
+}
+
+function explainRequest(opts, anchor, whole = false) {
+  const text = opts.editor.value;
+  explainBlock(blockOf(opts.editor, { kind: 'request', message: text, request: text, target: opts.getTarget(), whole }), anchor);
 }
 
 /** The request-editor actions. `palette`: leave out the cursor / selection / clipboard items,
@@ -224,7 +329,9 @@ export function requestEditorItems(opts, { palette = false } = {}) {
     { label: 'Send to Upload tester', action: () => sendRequestToUpload(opts.getTarget(), text()) },
     { label: 'Test rate limiting', action: () => sendRequestToRateLimit(opts.getTarget(), text()) },
     { label: 'Run Nuclei templates on this host', action: () => sendTargetsToNuclei([originOf(opts.getTarget())]) },
+    explainItem(sel.trim() ? 'the selection' : 'this request', () => explainRequest(opts, editor.textarea.getBoundingClientRect(), palette)),
     { label: 'Ask Assistant', action: () => sendRequestToAssistant(opts.getTarget(), text(), opts.response && opts.response() ? opts.response().pretty || opts.response().raw : null) },
+    { label: sel ? 'Payload helper for the selection…' : 'Payload helper…', disabled: !featureOn('assistant') || !opts.getTarget(), hint: featureOn('assistant') ? '' : 'Pro', keywords: 'ai filter waf bypass', action: () => payloadHelpFor(opts, sel) },
     { label: 'Autopilot a parameter…', disabled: !featureOn('assistant') || !opts.getTarget(), hint: featureOn('assistant') ? '' : 'Pro', action: () => autopilotRequest(opts.getTarget(), text(), sel) },
     { label: 'AI scan this request', disabled: !featureOn('assistant') || !opts.getTarget(), hint: featureOn('assistant') ? '' : 'Pro', action: () => aiscanRequest(opts.getTarget(), text()) },
     { label: 'Run active checks', action: () => runActiveChecks([{ target: opts.getTarget(), request: text() }]) },
@@ -232,6 +339,7 @@ export function requestEditorItems(opts, { palette = false } = {}) {
     { label: 'Send to Comparer', action: () => sendTextToComparer(text(), 'request') },
     { label: sel ? 'Send selection to Decoder' : 'Send to Decoder', action: () => sendToDecoder(sel || text()) },
     { sep: true },
+    { label: 'Find and replace…', hint: 'Ctrl+H', disabled: ro, action: () => editor.openFind({ replace: true }) },
     { label: 'Change request method', disabled: ro, action: () => replaceAll(changeMethod(text())) },
     { label: 'Change body encoding', disabled: ro, action: () => replaceAll(changeBodyEncoding(text())) },
     { sep: true },
@@ -320,7 +428,8 @@ function editJwt(editor) {
 // ---------------------------------------------------------------- read-only message viewers
 /**
  * opts: pane (createMessagePane), kind: 'request'|'response', target() (optional),
- *       entryId() (optional, enables Show response in browser), label
+ *       entryId() (optional, enables Show response in browser), label,
+ *       request() (optional: the request a response answers, when the pane doesn't know it)
  */
 export function viewerMenu(ev, opts) {
   const { pane } = opts;
@@ -332,6 +441,8 @@ export function viewerMenu(ev, opts) {
   const target = opts.target ? opts.target() : null;
   const id = opts.entryId ? opts.entryId() : null;
   const isReq = opts.kind === 'request';
+  const explain = (anchor) => explainBlock(paneBlock(pane, { kind: isReq ? 'request' : 'response', target, request: opts.request ? opts.request() : null }), anchor);
+  if (ev.explain) return explain(ev.anchor);
   contextMenu(ev.clientX, ev.clientY, [
     isReq && target && { label: 'Send to Intruder', hint: 'Ctrl+I', action: () => sendRequestToIntruder(target, raw) },
     isReq && target && { label: 'Send to Repeater', hint: 'Ctrl+R', action: () => sendRequestToRepeater(target, raw) },
@@ -356,6 +467,7 @@ export function viewerMenu(ev, opts) {
     isReq && target && { label: 'Send to XXE workbench', action: () => sendRequestToXxe(target, raw) },
     isReq && target && { label: 'Test rate limiting', action: () => sendRequestToRateLimit(target, raw) },
     isReq && target && { label: 'Run Nuclei templates on this host', action: () => sendTargetsToNuclei([originOf(target)]) },
+    explainItem(sel.trim() ? 'the selection' : `this ${isReq ? 'request' : 'response'}`, () => explain(pane.el.getBoundingClientRect())),
     id != null ? { label: 'Ask Assistant', action: () => sendToAssistant(id) } : isReq && target && { label: 'Ask Assistant', action: () => sendRequestToAssistant(target, raw, opts.response && opts.response() ? opts.response().pretty || opts.response().raw : null) },
     isReq && target && { label: 'Run active checks', action: () => runActiveChecks([{ target, request: raw }]) },
     { label: 'Send to Comparer', action: () => sendTextToComparer(raw, opts.kind) },

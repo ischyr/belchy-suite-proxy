@@ -2,6 +2,7 @@
 //  • Checks tab — list (passive / active, enabled toggles) + YAML editor with live validation
 //  • Issues tab — everything found by passive checks on proxy traffic, active scans and extensions
 import { h, toast, split, debounce, contextMenu, confirmDialog, statusClass, esc, fmtBytes, toggleSwitch, copyText, masonry } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditor, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -208,7 +209,7 @@ function renderList() {
       listEl.append(row);
     }
   }
-  if (!listEl.childNodes.length) listEl.append(h('div', { class: 'mac-empty' }, q ? 'No check matches.' : 'No checks yet. Click New check.'));
+  if (!listEl.childNodes.length) listEl.append(es.note(q ? es.noMatch('') : es.idle('No checks yet', 'Press New check to write one.'), 'sm'));
 }
 
 async function select(file) {
@@ -424,6 +425,7 @@ function renderScans() {
   stopBtn.disabled = !running.length;
   logStopBtn.disabled = !running.length;
   liveDot.hidden = !running.length;
+  logTable?.refreshEmpty();
   if (!last) {
     scanBar.style.width = '0';
     scanText.textContent = 'Passive checks run on proxy traffic. Right-click a request → Run active checks.';
@@ -466,7 +468,7 @@ async function showLogRow(r) {
   const my = ++logToken;
   const v = await invoke('checks_log_item', { id: r.id }).catch(() => null);
   if (my !== logToken) return;
-  if (!v) { logReqPane.setEmpty('No longer in the log'); logRespPane.setEmpty(''); return; }
+  if (!v) { logReqPane.setEmpty('No longer in the log'); logRespPane.setEmpty('No response'); return; }
   logMeta.textContent = `${v.row.check}${v.row.param ? ' · ' + v.row.param : ''}${v.row.payload ? ' · ' + v.row.payload : ''}`;
   logReqPane.setMessage(v.request, { title: 'Request', meta: fmtBytes(v.request.size) });
   if (v.row.payload) logReqPane.setSearch(v.row.payload);
@@ -547,7 +549,7 @@ export function init(root) {
     ],
     sort: { key: 'severity', dir: -1 },
     storeKey: 'issues',
-    empty: 'No issues yet',
+    empty: () => (issues.length ? es.noMatch() : es.idle('No issues yet', 'Browse with passive checks on, or right-click a request › Run active checks. What they find is listed here.', 'shieldcheck')),
     onSelect: showIssue,
     onContext: issueMenu,
   });
@@ -558,9 +560,11 @@ export function init(root) {
       h('button', { class: 'btn ghost sm', onclick: exportMarkdown }, iconEl('download'), 'Export'),
       h('button', { class: 'btn ghost sm', onclick: async () => { if (await confirmDialog('Clear all issues?', 'Issues found so far are removed.', { ok: 'Clear', danger: true })) { await invoke('issues_clear'); issues = []; renderIssues(); } } }, iconEl('trash'), 'Clear')),
     table.el);
-  detailEl = h('div', { class: 'iss-detail' }, h('div', { class: 'mac-empty' }, 'Select an issue'));
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select an issue', storeKey: 'iss-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (table.selected() || {}).target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select an issue', storeKey: 'iss-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => (table.selected() || {}).target }) });
+  detailEl = h('div', { class: 'iss-detail' }, es.note('No issue to show yet'));
+  table.link((s) => { if (table.selectedId == null) detailEl.replaceChildren(es.note(s === 'idle' ? 'No issue to show yet' : 'Select an issue')); });
+  reqPane = createMessagePane({ title: 'Request', waiting: 'No request yet', empty: 'Select an issue', storeKey: 'iss-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (table.selected() || {}).target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select an issue', storeKey: 'iss-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => (table.selected() || {}).target }) });
+  table.link(reqPane, respPane);
   const bottom = split([h('div', { class: 'card iss-card' }, detailEl), split([reqPane.el, respPane.el], { dir: 'h', key: 'iss-msg' })], { dir: 'h', key: 'iss-h', initial: 0.3 });
   const issuesView = h('div', { class: 'subview', 'data-m': 'issues' }, split([issuesCard, bottom], { dir: 'v', key: 'iss-v', initial: 0.45 }));
 
@@ -588,7 +592,8 @@ export function init(root) {
     ],
     sort: { key: 'time', dir: -1 },
     storeKey: 'scanlog',
-    empty: 'No scan requests yet — right-click requests › Run active checks',
+    empty: () => (logRows.length ? es.noMatch() : [...scans.values()].some((s) => !s.finished) ? es.busy('Every request the scan sends is listed here.')
+      : es.idle('Not started yet', 'Right-click requests › Run active checks. Every request the scan sends is listed here.', 'history')),
     onSelect: showLogRow,
     onContext: (r, e) => contextMenu(e.clientX, e.clientY, [
       { header: `${r.check}${r.param ? ' · ' + r.param : ''}` },
@@ -599,7 +604,8 @@ export function init(root) {
     rowClass: (r) => (r.issue != null ? 'chk-log-hit' : r.status == null ? 'chk-log-err' : ''),
   });
   logReqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'scanlog-req', menu: (e) => viewerMenu(e, { pane: logReqPane, kind: 'request', target: () => (logTable.selected() || {}).target }) });
-  logRespPane = createMessagePane({ title: 'Response', empty: '', storeKey: 'scanlog-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: logRespPane, kind: 'response', target: () => (logTable.selected() || {}).target }) });
+  logRespPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'scanlog-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: logRespPane, kind: 'response', request: () => logReqPane.text(), target: () => (logTable.selected() || {}).target }) });
+  logTable.link(logReqPane, logRespPane);
   const logCard = h('div', { class: 'card' },
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Scan log'), logScanText, h('div', { class: 'spacer' }), logStopBtn),
     h('div', { class: 'filter-bar' }, lq, h('div', { class: 'sep' }), hitsSw, h('div', { class: 'spacer' }), logCount,

@@ -2,6 +2,7 @@
 // with a status — untested, tested, finding, not applicable — worked out from what the tools did
 // and overridable by hand. Per-host coverage bars show progress at a glance; export feeds the report.
 import { h, toast, split, debounce, esc, toggleSwitch, contextMenu, copyText, confirmDialog } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { VTable } from '../vtable.js';
 import { invoke } from '../api.js';
@@ -93,7 +94,7 @@ async function setStatus(keys, status) {
 function renderDetail() {
   detailEl.textContent = '';
   const r = selected;
-  if (!r) { detailEl.append(h('div', { class: 'cv-empty' }, 'Select an endpoint.')); return; }
+  if (!r) { detailEl.append(es.note(map?.rows.length ? 'Select an endpoint' : es.idle('Nothing to show yet'))); return; }
   const seg = h('div', { class: 'seg cv-stseg' },
     h('button', { class: r.manual ? '' : 'on', title: `Let Belchy decide (now: ${ST[r.auto][0]})`, onclick: () => setStatus([r.key], '') }, `Auto · ${ST[r.auto][0]}`),
     ...['untested', 'tested', 'finding', 'na'].map((k) => h('button', { class: r.manual === k ? 'on' : '', onclick: () => setStatus([r.key], k) }, ST[k][0])));
@@ -186,7 +187,8 @@ export function init(root) {
     ],
     sort: { key: 'path', dir: 1 },
     storeKey: 'coverage',
-    empty: 'Browse the target through Belchy — endpoints appear here',
+    empty: () => (map?.rows.length ? es.noMatch()
+      : es.idle('No endpoints yet', inScope ? 'Add the target to the scope and browse it through Belchy: every endpoint is listed here with what was tested.' : 'Browse the target through Belchy: every endpoint is listed here with what was tested.', 'pie')),
     onSelect: (r) => { selected = map.rows.find((x) => x.key === r.key); renderDetail(); },
     onContext: (r, ev) => rowMenu(map.rows.find((x) => x.key === r.key), ev),
   });
@@ -194,6 +196,7 @@ export function init(root) {
     h('div', { class: 'filter-bar' }, h('span', { class: 'filter-icon', html: icon('scope') }), searchIn, h('div', { class: 'sep' }), countsEl, h('div', { class: 'spacer' }), h('button', { class: 'btn ghost sm', onclick: bulk }, 'Bulk…')),
     table.el);
   detailEl = h('div', { class: 'cv-detail' });
+  table.link(() => { if (!selected) renderDetail(); });
   const right = h('div', { class: 'card cv-right' }, h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Endpoint')), detailEl);
   root.append(h('div', { class: 'cv-page' }, top, split([list, right], { dir: 'h', key: 'coverage-h', initial: 0.66 })));
   renderDetail();

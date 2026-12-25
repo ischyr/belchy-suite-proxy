@@ -4,9 +4,10 @@
 // it: an attack-path planner (chains of intents toward the goal) and an enumeration planner
 // (tailored tasks per surface, with progress). Deterministic columnar layout, pan + zoom.
 import { h, debounce, store, save, toast, copyText, esc } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
-import { emit } from '../store.js';
+import { emit, state } from '../store.js';
 
 const KINDS = ['identity', 'host', 'secret', 'route', 'endpoint', 'param', 'hypothesis', 'vuln', 'goal'];
 const COL = { host: 0, identity: 0, secret: 1, route: 1, endpoint: 1, param: 2, hypothesis: 3, vuln: 4, goal: 5 };
@@ -23,6 +24,8 @@ let done = store('gx-done', {}); // node.id+task.kind -> true
 
 function shown(n) { return !hidden.has(n.kind); }
 
+let noteEl;
+const blank = () => !graph.nodes.some((n) => n.kind !== 'goal'); // the goal node is always there
 async function reload() {
   if (loading) return; loading = true;
   try { graph = await invoke('graph_build', { includeAll: allSw.checked, goal: goalIn.value.trim() }); }
@@ -30,6 +33,10 @@ async function reload() {
   loading = false;
   byId = new Map(graph.nodes.map((n) => [n.id, n]));
   if (selected && !byId.has(selected)) selected = null;
+  noteEl.hidden = !blank();
+  es.fillNote(noteEl, es.idle('Nothing on the graph yet', state.rows.length
+    ? 'It is built from the app’s JavaScript, findings and test accounts. Open the JS analyzer and press Analyze History to read the traffic you already have.'
+    : 'Browse the target through Belchy. The endpoints, parameters and secrets in its JavaScript, your findings and test accounts appear here and connect as you test.', 'graph'));
   layout(); render(); renderStats(); renderPanel();
 }
 
@@ -127,8 +134,7 @@ async function renderPanel() {
     panel.append(sec);
   }
   if (!selected) {
-    panel.append(h('div', { class: 'gx-empty' }, h('p', {}, 'Select a node to inspect it, plan attack paths to the goal, or build an enumeration plan for a surface.'),
-      h('p', { class: 'faint' }, 'The graph builds itself from History, the JS analyzer, findings and identities, and updates as you test.')));
+    panel.append(es.note(!blank() ? es.done('Select a node', 'Inspect it, plan attack paths to the goal, or build an enumeration plan for a surface.') : es.idle('Nothing to inspect yet')));
     return;
   }
   const n = byId.get(selected); if (!n) return;
@@ -248,7 +254,8 @@ export function init(el) {
   svg.setAttribute('class', 'gx-svg');
   vp = document.createElementNS('http://www.w3.org/2000/svg', 'g');
   svg.append(vp);
-  const canvas = h('div', { class: 'gx-canvas' }, svg);
+  noteEl = es.note('', 'es-over');
+  const canvas = h('div', { class: 'gx-canvas' }, svg, noteEl);
   statsEl = h('div', { class: 'gx-stats' });
   panel = h('div', { class: 'gx-panel' });
   const legend = h('div', { class: 'gx-legend' },

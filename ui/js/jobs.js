@@ -10,13 +10,13 @@ import { emit, state } from './store.js';
 import { saveSettings } from './actions.js';
 
 const ICON = {
-  intruder: 'intruder', fuzzer: 'crosshair', scan: 'shieldcheck', nuclei: 'nuclei', bypass: 'bypass', ratelimit: 'gauge',
+  intruder: 'intruder', fuzzer: 'crosshair', scan: 'shieldcheck', nuclei: 'nuclei', cve: 'bug', cvelist: 'database', bypass: 'bypass', ratelimit: 'gauge',
   cachepoison: 'layers', cachedecept: 'layers', smuggle: 'swap', minimize: 'scissors', authmatrix: 'matrix', autopilot: 'pilot',
   aiscan: 'spark', assistant: 'spark', estate: 'radar', urlx: 'radar', macro: 'macro', jsfetch: 'search', jsprobe: 'search',
   soap: 'envelope', soaptest: 'envelope', upload: 'upload', params: 'braces', cors: 'globe', redirect: 'external', headers: 'shield', repeater: 'repeater',
 };
 /** What `found` counts: [one, many]. */
-const FOUND = { scan: ['issue', 'issues'], nuclei: ['match', 'matches'], urlx: ['URL', 'URLs'], estate: ['service', 'services'], params: ['input', 'inputs'], cors: ['issue', 'issues'] };
+const FOUND = { scan: ['issue', 'issues'], nuclei: ['match', 'matches'], cve: ['component', 'components'], urlx: ['URL', 'URLs'], estate: ['service', 'services'], params: ['input', 'inputs'], cors: ['issue', 'issues'] };
 const STATE = { running: 'Running', paused: 'Paused', stopping: 'Stopping…', done: 'Finished', stopped: 'Stopped', error: 'Failed' };
 
 let remote = [];

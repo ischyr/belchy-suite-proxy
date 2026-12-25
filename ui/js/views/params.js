@@ -5,6 +5,7 @@
 // the Assistant. The Discover tab (paramdiscover.js) guesses hidden inputs; confirmed finds are
 // merged in here, flagged "hidden".
 import { h, toast, split, debounce, contextMenu, copyText, statusClass, toEditorText, store, save } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -261,7 +262,7 @@ function showDetail(p) {
   current = p;
   detailEl.textContent = '';
   if (!p) {
-    detailEl.append(h('div', { class: 'mac-empty' }, 'Select a parameter to see its values, endpoints and why it was flagged.'));
+    detailEl.append(es.note(all.length ? es.done('Select a parameter', 'Its values, endpoints and why it was flagged show here.') : es.idle('Nothing to show yet')));
     reqPane.setEmpty('Select a parameter');
     return;
   }
@@ -375,7 +376,7 @@ export function init(el) {
     ],
     sort: { key: 'flags', dir: -1 },
     storeKey: 'params',
-    empty: 'No parameters yet. Browse through the proxy or import a Burp/HAR file in History.',
+    empty: () => (all.length ? es.noMatch() : es.idle('No parameters yet', 'Browse through the proxy, or import a Burp / HAR file in History. Every input seen is listed here.', 'braces')),
     onSelect: (r) => showDetail(r),
     onActivate: (r) => sendTo('intruder', r),
     onContext: (r, e) => contextMenu(e.clientX, e.clientY, [
@@ -392,7 +393,8 @@ export function init(el) {
   });
 
   detailEl = h('div', { class: 'pi-detail' });
-  reqPane = createMessagePane({ title: 'Example request', empty: 'Select a parameter', storeKey: 'params-req' });
+  reqPane = createMessagePane({ title: 'Example request', waiting: 'No request to show yet', empty: 'Select a parameter', storeKey: 'params-req' });
+  table.link(reqPane, () => { if (!current) showDetail(null); });
   const bottom = split([h('div', { class: 'card pi-detail-card' }, detailEl), reqPane.el], { dir: 'h', key: 'params-h', initial: 0.42 });
   const invView = h('div', { class: 'subview', 'data-s': 'inventory' }, toolbar, statusLine, split([h('div', { class: 'card pi-table-card' }, table.el), bottom], { dir: 'v', key: 'params-v', initial: 0.52 }));
 

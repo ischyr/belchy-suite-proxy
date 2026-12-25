@@ -7,6 +7,7 @@
 //                       generated PDF, and out-of-band callbacks with any exfiltrated data.
 // "Try every file" sends the chosen payload once per file in the list, to find one that renders.
 import { h, toast, split, parseUrlTarget, debounce, store, save, esc, copyText, statusClass, fmtBytes } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createEditorPane, createMessagePane } from '../editor.js';
 import { invoke, listen } from '../api.js';
@@ -284,6 +285,7 @@ async function run(items, label) {
   }
   running = true;
   stopFlag = false;
+  table.refreshEmpty();
   sendBtn.hidden = true;
   stopBtn.hidden = false;
   tryFilesBtn.disabled = runCatBtn.disabled = true;
@@ -349,7 +351,7 @@ function updateBadge() {
 let shown = null;
 function showRow(row) {
   shown = row;
-  if (!row) { respPane.setTitle(''); respPane.setEmpty('Send a payload'); textPane.setEmpty('Decoded response / PDF text appears here'); return; }
+  if (!row) { respPane.setTitle(''); respPane.setEmpty('Pick a probe'); textPane.setEmpty('Decoded response / PDF text appears here'); return; }
   showSide(respSide);
   const r = row.r;
   if (r.error && !r.response) textPane.setEmpty(r.error, true);
@@ -365,7 +367,7 @@ function showSide(side) {
   respSide = side;
   sideSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.m === side));
   const row = shown;
-  if (!row) { respPane.setTitle(''); respPane.setEmpty('Send a payload'); return; }
+  if (!row) { respPane.setTitle(''); respPane.setEmpty('Pick a probe'); return; }
   const r = row.r;
   if (side === 'request') {
     if (r.request) respPane.setMessage(r.request, { title: `Request sent · #${row.n} ${row.name}`, animate: false });
@@ -418,7 +420,7 @@ function applyHits(list) {
 function renderHits() {
   hitsEl.textContent = '';
   if (!hits.length) {
-    hitsEl.append(h('div', { class: 'xxe-empty' }, oobOn ? 'No callbacks yet. Blind probes (OOB) show up here, with any data they carried.' : 'The OOB listener is off: blind probes cannot call back.'));
+    hitsEl.append(es.note(oobOn ? es.idle('No callbacks yet', 'Blind probes (OOB) show up here, with any data they carried.') : es.done('The OOB listener is off', 'Blind probes cannot call back.'), 'sm'));
     return;
   }
   for (const i of [...hits].reverse().slice(0, 60)) {
@@ -502,7 +504,7 @@ export function init(root) {
   fieldsCount = h('span', { class: 'seg-badge' });
   fieldsTable = new VTable({
     storeKey: 'xxe-fields',
-    empty: 'No fields: paste an XML document',
+    empty: es.idle('No fields yet', 'Paste an XML document to see its fields.'),
     rowClass: (r) => (doc.inject && r.tag === doc.inject.tag && r.index === doc.inject.index ? 'xxe-injrow' : ''),
     onSelect: (r) => setInject(r.tag, r.index),
     columns: [
@@ -554,7 +556,7 @@ export function init(root) {
   countEl = h('span', { class: 'faint' });
   table = new VTable({
     storeKey: 'xxe-results',
-    empty: 'No probes yet. Pick a payload in step 2 and Send, or Try every file.',
+    empty: () => (running ? es.busy() : es.idle('Not started yet', 'Pick a payload in step 2, then press Send or Try every file. Every probe is listed here.', 'xml')),
     onSelect: (r) => showRow(r),
     rowClass: (r) => `xxe-v-${r.v.kind}`,
     columns: [
@@ -579,7 +581,8 @@ export function init(root) {
     h('button', { 'data-m': 'request', onclick: () => showSide('request') }, 'Request'));
   const respHead = respPane.el.querySelector('.pane-head');
   respHead.insertBefore(sideSeg, respHead.firstChild);
-  textPane = createMessagePane({ title: 'Response text', empty: 'Decoded response / PDF text appears here', storeKey: 'xxe-text', menu: (e) => viewerMenu(e, { pane: textPane, kind: 'response' }) });
+  textPane = createMessagePane({ title: 'Response text', waiting: 'No response yet', empty: 'Decoded response / PDF text appears here', storeKey: 'xxe-text', menu: (e) => viewerMenu(e, { pane: textPane, kind: 'response' }) });
+  table.link(respPane, textPane);
   hitsEl = h('div', { class: 'xxe-hits' });
   const hitsCard = h('div', { class: 'card xxe-hits-card' }, h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Out-of-band')), hitsEl);
   const detail = split([respPane.el, split([textPane.el, hitsCard], { dir: 'v', key: 'xxe-tx', initial: 0.64 })], { dir: 'h', key: 'xxe-detail', initial: 0.5 });

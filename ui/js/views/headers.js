@@ -4,6 +4,7 @@
 // and CORS, scans TLS (backend: raw ClientHellos), and reads what History already holds for the host
 // (every Set-Cookie, the CSP of each page, nonce reuse) — grading lives in secheaders.js.
 import { h, toast, split, copyText, esc, debounce } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke } from '../api.js';
 import { VTable } from '../vtable.js';
@@ -194,7 +195,7 @@ function showDetail() {
   detailEl.textContent = '';
   const r = results[selKey];
   const row = rows().find((x) => x.id === selKey);
-  if (!row) { detailEl.append(h('div', { class: 'sh-empty' }, 'Pick a host, or type one above and Check.')); return; }
+  if (!row) { detailEl.append(es.note(running ? es.busy('', 'Checking…') : rows().length ? 'Select a host' : es.idle('No report yet'))); return; }
   const head = h('div', { class: 'sh-head' });
   head.innerHTML = `${badge(r ? r.grade : '—')}<div class="sh-hinfo"><div class="sh-url">${esc(r ? r.url : originOf(row))}</div><div class="sh-when">${r ? (r.error ? `Check failed: ${esc(r.error)}` : `Checked ${new Date(r.checked).toLocaleString()} · ${r.pages} page${r.pages === 1 ? '' : 's'} in History, ${r.pagesWithCsp} with a CSP`) : 'Not checked yet'}</div></div>`;
   head.append(h('div', { class: 'spacer' }), h('button', { class: 'btn sm primary', onclick: () => runOne({ host: row.host, tls: row.tls, port: row.port }) }, iconEl('refresh'), h('span', {}, r ? 'Re-check' : 'Check')));
@@ -273,6 +274,7 @@ async function runList(list) {
   if (running || !list.length) return;
   running = true;
   stop = false;
+  table.refreshEmpty();
   runAllBtn.querySelector('span').textContent = 'Stop';
   let n = 0;
   const job = startJob({ kind: 'headers', title: 'Security headers & TLS', target: list.length === 1 ? list[0].host : `${list.length} hosts`, view: 'headers', total: list.length, unit: 'hosts', onStop: () => { stop = true; }, stopped: () => stop });
@@ -361,7 +363,7 @@ export function init(root) {
   const gcol = (key, label, title) => ({ key, label, width: 54, title: () => title, html: (r) => (r[key] ? badge(r[key]) : '<span class="faint">—</span>'), sortGet: (r) => ['A+', 'A', 'B', 'C', 'D', 'F', 'n/a', ''].indexOf(r[key] || '') });
   table = new VTable({
     storeKey: 'sh-hosts',
-    empty: 'No hosts yet: browse through Belchy, or type a host above and Check.',
+    empty: () => (running ? es.busy('', 'Checking…') : es.idle('Not started yet', 'Type a host above and press Check, or browse through Belchy: every host seen is listed here.', 'shield')),
     onSelect: (r) => { selKey = r.id; showDetail(); },
     onActivate: (r) => runOne({ host: r.host, tls: r.tls, port: r.port }),
     columns: [
@@ -381,6 +383,7 @@ export function init(root) {
 
   tabSeg = h('div', { class: 'seg' }, ...[['summary', 'Summary'], ['csp', 'CSP'], ['cookies', 'Cookies'], ['tls', 'TLS'], ['raw', 'Raw']].map(([t, l]) => h('button', { 'data-t': t, class: t === tab ? 'on' : '', onclick: () => setTab(t) }, l)));
   detailEl = h('div', { class: 'sh-detail' });
+  table.link(() => { if (!selKey) showDetail(); });
   const right = h('div', { class: 'card sh-right' }, h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Report'), h('div', { class: 'spacer' }), tabSeg), detailEl);
 
   root.append(toolbar, split([left, right], { dir: 'h', key: 'sh-split', initial: 0.44 }));

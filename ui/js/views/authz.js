@@ -2,6 +2,7 @@
 // anonymous user; a reply that matches the original means that identity can reach the resource.
 // Browse the app once as a high-privilege user and read off what a low-privilege user can also hit.
 import { h, toast, split, debounce, statusClass, esc, fmtBytes, toggleSwitch, confirmDialog, contextMenu, copyText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -38,6 +39,7 @@ function renderStatus() {
   const on = cfg.enabled;
   statusEl.textContent = '';
   statusEl.append(h('span', { class: 'tag ' + (on ? 'green' : '') }, on ? 'On' : 'Off'));
+  table?.refreshEmpty();
   if (on && !cfg.low_headers.length && !cfg.test_unauth) statusEl.append(h('span', { class: 'av-warn' }, 'Add the low-privilege user’s Cookie, or enable the unauthenticated test.'));
 }
 
@@ -166,7 +168,9 @@ export function init(root) {
     ],
     sort: { key: 'id', dir: 1 },
     storeKey: 'authz',
-    empty: 'Turn it on, set the low-privilege Cookie, then browse as the high-privilege user',
+    empty: () => (rows.length ? es.noMatch()
+      : cfg.enabled ? es.idle('Waiting for traffic', 'Browse as the high-privilege user: each request is replayed as the other user and listed here.', 'key')
+        : es.idle('Not started yet', 'Turn on access-control testing, add the low-privilege user’s headers, then browse as the high-privilege user.', 'key')),
     onSelect: showRow,
     onContext: rowMenu,
     rowClass: (r) => 'av-row-' + r.flag,
@@ -181,10 +185,11 @@ export function init(root) {
     h('button', { 'data-id': id, onclick: () => { identity = id; renderIdentity(); } }, id === 'original' ? 'Original' : id === 'low' ? 'Another user' : 'Unauthenticated')));
   detailMeta = h('span', { class: 'av-detail-meta' });
   reqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'authz-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'authz-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'authz-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
   const detail = h('div', { class: 'card av-detail' },
     h('div', { class: 'card-head' }, identSeg, detailMeta),
     split([reqPane.el, respPane.el], { dir: 'h', key: 'authz-msg' }));
+  table.link(reqPane, respPane);
 
   const bottom = split([tableCard, detail], { dir: 'v', key: 'authz-v', initial: 0.5 });
   root.append(h('div', { class: 'av-page' }, configCard, bottom));

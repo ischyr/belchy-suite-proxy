@@ -396,6 +396,12 @@ impl Oob {
         format!("http://{}/{}", Self::callback_authority(&c), tok)
     }
 
+    /// What `{{oob}}` would look like, without planting a token (None when OOB is off).
+    pub fn sample_url(&self) -> Option<String> {
+        let c = self.config.read().clone();
+        c.enabled.then(|| format!("http://{}/{}", Self::callback_authority(&c), token()))
+    }
+
     /// Replaces every `{{oob}}` in `text` with a fresh payload URL (when OOB is on).
     /// Returns the text and whether any token was planted.
     pub fn expand(&self, text: &str, tool: &str, url: &str, target: Option<Target>, request: Option<Vec<u8>>) -> (String, bool) {

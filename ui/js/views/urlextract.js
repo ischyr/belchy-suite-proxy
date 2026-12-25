@@ -4,6 +4,7 @@
 // Wayback Machine, Common Crawl, OTX, URLScan and VirusTotal what they have seen for the domain.
 // Mounted by the Scanning page: it owns its own runs list (left) and main area.
 import { h, toast, split, debounce, statusClass, toggleSwitch, confirmDialog, contextMenu, copyText, fmtBytes, formDialog } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -470,6 +471,9 @@ function renderChips() {
     status);
 }
 
+/** The note of an empty result list. */
+const gone = (what, all = 0) => (all || query ? es.noMatch() : isRunning(cur?.summary) ? es.busy(`${what[0].toUpperCase()}${what.slice(1)} are listed here as they are found.`) : es.done(`No ${what} found`, '', 'search'));
+
 function renderRun() {
   if (!cur) return;
   renderHead();
@@ -547,8 +551,8 @@ async function showItem(x) {
   const my = ++token;
   detailFacts.replaceChildren();
   if (!x) {
-    detailFacts.append(h('div', { class: 'mac-empty' }, 'Select a URL'));
-    respPane.setEmpty('');
+    detailFacts.append(es.note(cur?.urls.length ? 'Select a URL' : es.idle('Nothing to show yet')));
+    respPane.setEmpty('Select a URL');
     return;
   }
   const kv = (k, v) => (v ? h('div', { class: 'sc-kv' }, h('span', {}, k), h('span', { class: 'mono' }, v)) : '');
@@ -681,7 +685,7 @@ export function mount() {
     ],
     rowClass: (x) => (x.in_scope ? '' : 'ux-out'),
     storeKey: 'urlx-urls',
-    empty: 'No URLs (yet)',
+    empty: () => gone('URLs', cur?.urls.length),
     onSelect: (x) => showItem(x),
     onContext: (x, e) => urlMenu(x, e),
   });
@@ -694,7 +698,7 @@ export function mount() {
     ],
     sort: { key: 'count', dir: -1 },
     storeKey: 'urlx-params',
-    empty: 'No parameters',
+    empty: () => gone('parameters'),
     onSelect: (e) => (e.item ? showItem(e.item) : null),
     onContext: (e, ev) => contextMenu(ev.clientX, ev.clientY, [
       { header: e.name },
@@ -714,7 +718,7 @@ export function mount() {
     ],
     sort: { key: 'found', dir: -1 },
     storeKey: 'urlx-js',
-    empty: 'No scripts',
+    empty: () => gone('scripts'),
     onSelect: (x) => showItem(byId.get(x.id) || x),
     onContext: (x, e) => contextMenu(e.clientX, e.clientY, [
       { header: x.url },
@@ -731,7 +735,7 @@ export function mount() {
       { key: 'from', label: 'Found on', width: 300, cls: 'mono', title: (f) => f.from },
     ],
     storeKey: 'urlx-forms',
-    empty: 'No forms',
+    empty: () => gone('forms', cur?.forms.length),
     onActivate: (f) => sendRequestToRepeater(targetOfUrl(f.action), formRequest(f), `Form ${new URL(f.action).pathname}`.slice(0, 60)),
     onContext: (f, e) => contextMenu(e.clientX, e.clientY, [
       { header: `${f.method} ${f.action}` },
@@ -751,7 +755,7 @@ export function mount() {
     ],
     sort: { key: 'urls', dir: -1 },
     storeKey: 'urlx-hosts',
-    empty: 'No hosts',
+    empty: () => gone('hosts', cur?.urls.length),
     onContext: (e, ev) => contextMenu(ev.clientX, ev.clientY, [
       { header: e.host },
       { label: 'Show its URLs', action: () => { view = 'urls'; query = e.host; q.value = e.host; renderRun(); } },
@@ -766,7 +770,7 @@ export function mount() {
     chipsEl,
     h('div', { class: 'sc-views' }, urlTable.el, paramTable.el, jsTable.el, formTable.el, hostTable.el));
   detailFacts = h('div', { class: 'sc-facts' });
-  respPane = createMessagePane({ title: 'Response', empty: '', storeKey: 'urlx-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => (sel ? targetOfUrl(sel.url) : null) }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a URL', storeKey: 'urlx-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => (sel ? targetOfUrl(sel.url) : null) }) });
   const detail = h('div', { class: 'card sc-detail' }, h('div', { class: 'sc-detail-top' }, detailFacts), respPane.el);
   resultEl = h('div', { class: 'sc-result', hidden: true }, h('div', { class: 'card sc-headcard' }, headEl), split([listCard, detail], { dir: 'h', key: 'urlx-h', initial: 0.66 }));
   mainEl = h('div', { class: 'sc-main' }, buildForm(), resultEl);

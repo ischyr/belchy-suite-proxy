@@ -2,6 +2,7 @@
 // folders) and run templates natively against target URLs. Matches stream in as `nuclei:hit`
 // and are also raised as Issues (source "Nuclei").
 import { h, toast, split, debounce, throttle, contextMenu, confirmDialog, store, save, esc, copyText, originOf } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditor, createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -171,7 +172,7 @@ function showDetail() {
   const editable = drafting || !!m?.custom;
   detailEl.replaceChildren();
   if (!t && !drafting) {
-    detailEl.append(h('div', { class: 'nu-placeholder' }, 'Select a template to see what it does, read its YAML, or run it.'));
+    detailEl.append(es.note(all.length ? es.done('Select a template', 'See what it does, read its YAML, or run it.') : es.idle('Nothing to show yet')));
     editor.value = '';
     edTitle.textContent = 'Template';
     saveBtn.hidden = delBtn.hidden = true;
@@ -433,6 +434,8 @@ function renderProgress() {
   deadEl.hidden = !p.dead_hosts?.length;
   deadEl.textContent = p.dead_hosts?.length ? `Skipped after repeated connection errors: ${p.dead_hosts.join(', ')}` : '';
   stopBtn.disabled = p.finished;
+  hitTable.refreshEmpty();
+  reqTable.refreshEmpty();
   renderBadges();
   renderScanInfo();
 }
@@ -448,8 +451,8 @@ function clearResults() {
   reqRows = [];
   hitTable.setData([]);
   reqTable.setData([]);
-  reqPane.setMessage(null);
-  respPane.setMessage(null);
+  reqPane.setEmpty('Select a request or a match');
+  respPane.setEmpty('Select a request or a match');
   renderBadges();
 }
 
@@ -590,7 +593,7 @@ export function init(el) {
     sort: { key: 'severity', dir: -1 },
     storeKey: 'nuclei',
     rowClass: (m) => (m.supported ? '' : 'nu-off'),
-    empty: 'No templates match the filter.',
+    empty: () => (lib ? es.noMatch() : es.busy('', 'Loading the library…')),
     onSelect: (m) => select(m),
     onActivate: (m) => m.supported && runSingle(m),
     onContext: (m, e) => contextMenu(e.clientX, e.clientY, [
@@ -687,7 +690,7 @@ export function init(el) {
     ],
     sort: { key: 'severity', dir: -1 },
     storeKey: 'nuclei-hits',
-    empty: 'Matches appear here as the scan runs.',
+    empty: () => (!progress ? es.idle('Not started yet', 'Pick templates and targets on the left, then press Start scan. Matches are listed here.', 'nuclei') : progress.finished ? es.done('No matches', 'Nothing in this scan matched.') : es.busy('Matches are listed here as the scan finds them.')),
     onSelect: showHit,
     onContext: hitMenu,
     onActivate: (r) => openTemplate(r.key),
@@ -708,12 +711,13 @@ export function init(el) {
     sort: { key: 'seq', dir: -1 },
     storeKey: 'nuclei-reqs',
     rowClass: (r) => (r.matched ? 'found' : r.error ? 'nu-errrow' : ''),
-    empty: 'Every request the scan sends appears here, newest first.',
+    empty: () => (progress && !progress.finished ? es.busy('Every request the scan sends is listed here.') : es.idle('Not started yet', 'Pick templates and targets on the left, then press Start scan. Every request it sends is listed here.', 'nuclei')),
     onSelect: showReq,
     onContext: reqMenu,
   });
   reqPane = createMessagePane({ title: 'Request', empty: 'Select a request or a match', storeKey: 'nu-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => hitTarget }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a request or a match', storeKey: 'nu-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response' }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a request or a match', storeKey: 'nu-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => hitTarget }) });
+  reqTable.link(reqPane, respPane);
   matchBadge = h('span', { class: 'seg-badge' }, '0');
   reqBadge = h('span', { class: 'seg-badge' }, '0');
   resSeg = h('div', { class: 'seg' },
@@ -765,7 +769,13 @@ export function init(el) {
     toast(d.message, d.ok ? 'ok' : 'error', d.ok ? 3000 : 8000);
     load(true);
   });
-  on('send:nuclei', ({ targets = [] } = {}) => { setTab('scan'); if (targets.length) addTargets(targets); });
+  on('send:nuclei', async ({ targets = [], template = null } = {}) => {
+    if (targets.length) addTargets(targets);
+    if (!template) return setTab('scan');
+    // one template for this target: show it, ready to run
+    if (!lib) await load(false);
+    openTemplate(template);
+  });
   invoke('nuclei_hits').then((r) => {
     if (r.progress) { progress = r.progress; runId = r.progress.id; }
     hits = r.hits.map((x) => ({ ...x, tid: x.id, id: x.idx }));

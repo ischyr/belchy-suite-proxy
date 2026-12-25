@@ -11,6 +11,7 @@ import { pget, pset } from '../pstore.js';
 import { sendRequestToRepeater, sendTextToComparer, sendToDecoder, sendRequestToIntruder, sendRequestToMacros, saveText } from '../actions.js';
 import { convertSelectionItem, clipboardItems } from '../menus.js';
 import { createAttackResults } from '../attackresults.js';
+import { explainBlock } from '../explain.js';
 import { CATEGORIES } from '../fuzzpayloads.js';
 
 const cfg = {
@@ -270,6 +271,7 @@ function send(kind, p) {
   else if (kind === 'comparer') sendTextToComparer(p.text, p.label);
   else if (kind === 'decoder') sendToDecoder(p.text);
   else if (kind === 'macros') sendRequestToMacros(p.target, p.text, p.name);
+  else if (kind === 'explain') explainBlock(p.block, p.anchor);
   else if (kind === 'fuzzer') loadRequest(p.target, p.text);
 }
 

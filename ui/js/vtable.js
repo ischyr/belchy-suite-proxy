@@ -2,7 +2,10 @@
 // Right-click the header to show / hide columns (remembered per table).
 // Columns always use the whole pane: text columns share the free width and give some back before a
 // scrollbar appears. A column the user drags keeps its width; double-click its edge to undo that.
+// `multi`: several rows can be selected (Ctrl / Shift + click, Shift + arrows, Ctrl+A, Esc). One of
+// them, selectedId, is the row shown in the panes below.
 import { h, esc, contextMenu } from './util.js';
+import { fillNote } from './emptystate.js';
 
 function loadJson(key) {
   try {
@@ -12,11 +15,11 @@ function loadJson(key) {
   }
 }
 
-// a column at least this wide holds text, so it may stretch / shrink with the pane
+// a column at least this wide holds text, so it may stretch / shrink with the pane (not one marked "rigid")
 const FLEX_MIN = 140;
 
 export class VTable {
-  constructor({ columns, rowHeight = 26, onSelect = null, onContext = null, onActivate = null, rowClass = null, sort = null, empty = 'No items', storeKey = null }) {
+  constructor({ columns, rowHeight = 26, onSelect = null, onContext = null, onActivate = null, rowClass = null, sort = null, empty = 'No items', storeKey = null, multi = false, onMulti = null }) {
     this.storeKey = storeKey;
     this.columns = this.mergeColumns(columns);
     this.rh = rowHeight;
@@ -28,13 +31,19 @@ export class VTable {
     this.data = [];
     this.view = [];
     this.selectedId = null;
+    this.multi = multi;
+    this.onMulti = onMulti; // (number of selected rows) whenever that may have changed
+    this.picked = new Set();
+    this.anchor = null;
     this.pending = false;
 
     this.headInner = h('div', { class: 'vt-head-inner' });
     this.head = h('div', { class: 'vt-head' }, this.headInner);
     this.rowsEl = h('div', { class: 'vt-rows' });
     this.spacer = h('div', { class: 'vt-spacer' }, this.rowsEl);
-    this.emptyEl = h('div', { class: 'vt-empty' }, empty);
+    this.empty = empty; // a note (see emptystate.js), or a function that returns the one that fits right now
+    this.linked = [];
+    this.emptyEl = h('div', { class: 'vt-empty' });
     this.body = h('div', { class: 'vt-body' }, this.spacer, this.emptyEl);
     this.el = h('div', { class: 'vt', tabindex: '0' }, this.head, this.body);
 
@@ -59,7 +68,12 @@ export class VTable {
     };
     this.rowsEl.addEventListener('mousedown', (e) => {
       const r = rowOf(e);
-      if (r && e.button === 0) this.select(r.id, true);
+      if (!r || e.button !== 0) return;
+      if (!this.multi || !(e.shiftKey || e.ctrlKey || e.metaKey)) return this.select(r.id, true);
+      e.preventDefault(); // no text selection across the rows
+      this.el.focus({ preventScroll: true });
+      if (e.shiftKey) this.extendTo(+e.target.closest('.vt-row').dataset.i, e.ctrlKey || e.metaKey);
+      else this.toggle(r.id);
     });
     this.rowsEl.addEventListener('dblclick', (e) => {
       const r = rowOf(e);
@@ -69,7 +83,7 @@ export class VTable {
       e.preventDefault();
       const r = rowOf(e);
       if (!r) return;
-      if (r.id !== this.selectedId) this.select(r.id, true);
+      if (this.picked.size > 1 ? !this.picked.has(r.id) : r.id !== this.selectedId) this.select(r.id, true);
       if (this.onContext) this.onContext(r, e);
     });
     this.el.addEventListener('keydown', (e) => this.onKey(e));
@@ -90,6 +104,7 @@ export class VTable {
       ]);
     });
     this.buildHead();
+    this.refreshEmpty();
   }
 
   /** Applies remembered widths / visibility to column definitions. */
@@ -198,7 +213,7 @@ export class VTable {
     if (!this.bodyW || !cols.length) return;
     let spare = this.bodyW - cols.reduce((a, c) => a + c.width, 0);
     const free = cols.filter((c) => !c.fixed);
-    let flex = free.filter((c) => c.fill || (c.width >= FLEX_MIN && c.align !== 'right'));
+    let flex = free.filter((c) => c.fill || (c.width >= FLEX_MIN && c.align !== 'right' && !c.rigid));
     if (spare > 0) {
       const fill = free.find((c) => c.fill);
       if (fill) flex = [fill];
@@ -250,9 +265,40 @@ export class VTable {
       });
     }
     this.view = v;
+    // a filter that hides a selected row unselects it: nothing out of sight is deleted or sent
+    if (this.picked.size > 1) this.pick(v.filter((r) => this.picked.has(r.id)).map((r) => r.id));
     this.spacer.style.height = v.length * this.rh + 'px';
-    this.emptyEl.hidden = v.length > 0;
+    this.refreshEmpty();
     this.schedule();
+  }
+
+  /** Re-reads the note of an empty table; call it when a run starts or ends without a row change. */
+  refreshEmpty() {
+    const has = this.view.length > 0;
+    this.emptyEl.hidden = has;
+    this.body.classList.toggle('vt-blank', !has);
+    let state = null;
+    if (!has) {
+      const spec = typeof this.empty === 'function' ? this.empty() : this.empty;
+      fillNote(this.emptyEl, spec);
+      state = (spec && spec.state) || null;
+      if (this.body.scrollLeft) this.body.scrollLeft = 0;
+    }
+    if (state === this.blankState) return;
+    this.blankState = state;
+    for (const fn of this.linked) fn(state);
+  }
+
+  /**
+   * Panes (or functions) that show a row of this table. They hear 'idle' / 'busy' while there is
+   * nothing to pick, so they say "No response yet" instead of "Select a result".
+   */
+  link(...targets) {
+    for (const t of targets) {
+      const fn = typeof t === 'function' ? t : (s) => t.setWaiting(s);
+      this.linked.push(fn);
+      if (this.blankState) fn(this.blankState);
+    }
   }
 
   schedule() {
@@ -277,7 +323,8 @@ export class VTable {
       const r = this.view[i];
       let cls = 'vt-row';
       if (i % 2) cls += ' odd';
-      if (r.id === this.selectedId) cls += ' sel';
+      if (r.id === this.selectedId) cls += ' sel lead';
+      else if (this.picked.size > 1 && this.picked.has(r.id)) cls += ' sel';
       if (this.rowClass) cls += ' ' + (this.rowClass(r) || '');
       html += `<div class="${cls}" data-i="${i}">`;
       for (const c of cols) {
@@ -293,11 +340,86 @@ export class VTable {
 
   select(id, fire = false) {
     this.selectedId = id;
+    this.anchor = id;
+    this.pick(id == null ? [] : [id]);
+    this.show(fire);
+  }
+
+  show(fire) {
+    const id = this.selectedId;
     this.schedule();
     if (fire && this.onSelect) {
       const r = this.view.find((x) => x.id === id);
       if (r) this.onSelect(r);
     }
+  }
+
+  /** Sets the selected rows; with one or none left it is the open row again. */
+  pick(ids) {
+    if (!this.multi) return;
+    this.picked = new Set(ids.length > 1 ? ids : this.selectedId == null ? [] : [this.selectedId]);
+    this.el.classList.toggle('vt-multi', this.picked.size > 1);
+    if (this.onMulti) this.onMulti(this.picked.size);
+  }
+
+  /** The picked rows the table shows (one open row may be hidden by a filter). */
+  shownPicks() {
+    return this.view.filter((r) => this.picked.has(r.id)).map((r) => r.id);
+  }
+
+  /** Rows that no longer exist leave the selection. */
+  forget(ids) {
+    const gone = new Set(ids);
+    if (gone.has(this.selectedId)) this.selectedId = null;
+    this.pick([...this.picked].filter((id) => !gone.has(id)));
+    this.schedule();
+  }
+
+  /** Ctrl + click: adds or removes one row. */
+  toggle(id) {
+    const ids = this.shownPicks();
+    if (ids.includes(id)) {
+      if (ids.length === 1) return;
+      ids.splice(ids.indexOf(id), 1);
+      this.anchor = id;
+      const moved = this.selectedId === id;
+      if (moved) this.selectedId = ids[ids.length - 1];
+      this.pick(ids);
+      return this.show(moved);
+    }
+    this.selectedId = this.anchor = id;
+    this.pick([...ids, id]);
+    this.show(true);
+  }
+
+  /** Shift + click / arrow: everything from the row the selection started on to row `i`. */
+  extendTo(i, add = false) {
+    if (!this.view.length) return;
+    i = Math.max(0, Math.min(this.view.length - 1, i));
+    let a = this.view.findIndex((r) => r.id === this.anchor);
+    if (a < 0) {
+      a = i;
+      this.anchor = this.view[i].id;
+    }
+    const range = this.view.slice(Math.min(a, i), Math.max(a, i) + 1).map((r) => r.id);
+    const moved = this.selectedId !== this.view[i].id;
+    this.selectedId = this.view[i].id;
+    this.pick(add ? [...new Set([...this.shownPicks(), ...range])] : range);
+    this.show(moved);
+  }
+
+  selectAll() {
+    if (!this.view.length) return;
+    const keep = this.view.some((r) => r.id === this.selectedId);
+    if (!keep) this.selectedId = this.anchor = this.view[0].id;
+    this.pick(this.view.map((r) => r.id));
+    this.show(!keep);
+  }
+
+  /** The selected ids, top to bottom. */
+  selectedIds() {
+    if (this.picked.size > 1) return this.shownPicks();
+    return this.selectedId == null ? [] : [this.selectedId];
   }
 
   selected() {
@@ -321,6 +443,16 @@ export class VTable {
     const i = this.view.findIndex((r) => r.id === this.selectedId);
     const page = Math.max(1, Math.floor(this.body.clientHeight / this.rh) - 1);
     let n = null;
+    if (this.multi) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        return this.selectAll();
+      }
+      if (e.key === 'Escape' && this.picked.size > 1 && !document.querySelector('.ctx')) {
+        e.preventDefault();
+        return this.select(this.selectedId);
+      }
+    }
     switch (e.key) {
       case 'ArrowDown': n = i + 1; break;
       case 'ArrowUp': n = i <= 0 ? 0 : i - 1; break;
@@ -336,6 +468,11 @@ export class VTable {
       default: return;
     }
     e.preventDefault();
+    if (this.multi && e.shiftKey) {
+      n = Math.max(0, Math.min(this.view.length - 1, n));
+      this.extendTo(n);
+      return this.scrollTo(n);
+    }
     this.selectIndex(n);
   }
 }

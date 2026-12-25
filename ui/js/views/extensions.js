@@ -4,6 +4,7 @@
 //   API:       the extension API reference with copyable snippets (ext-docs.js)
 // Each enabled extension runs in its own Web Worker (see ../extensions.js) with the `belchy` API.
 import { h, toast, split, confirmDialog, contextMenu, modal, store, save as remember, toEditorText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditor } from '../editor.js';
 import { invoke } from '../api.js';
@@ -113,8 +114,7 @@ const infoOf = (id) => list.find((e) => e.id === id);
 function renderList() {
   listEl.textContent = '';
   if (!list.length) {
-    listEl.append(h('div', { class: 'mac-empty' }, h('div', { class: 'mac-empty-title' }, 'No extensions installed'),
-      'Get one from the ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); setTab('store'); } }, 'Store'), ' or click New ▸ New extension…'));
+    listEl.append(es.note(es.idle('No extensions installed', ['Get one from the ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); setTab('store'); } }, 'Store'), ' or press New › New extension…'], 'puzzle'), 'sm'));
   }
   for (const e of list) {
     const on = h('input', { type: 'checkbox', title: 'Enabled' });
@@ -190,7 +190,7 @@ function renderLog() {
   const lines = selected ? logOf(selected) : [];
   logEl.textContent = '';
   if (!lines.length) {
-    logEl.append(h('div', { class: 'faint', style: { padding: '8px' } }, selected ? 'No output yet. belchy.log() and errors appear here.' : ''));
+    logEl.append(es.note(selected ? es.idle('No output yet', 'belchy.log() and errors appear here.') : es.idle('No output yet')));
     return;
   }
   for (const l of lines) logEl.append(h('div', { class: 'ext-log-line' + (/^(Error|Uncaught|Worker error)/.test(l.line) ? ' err' : '') }, h('span', { class: 'ext-log-t' }, new Date(l.t).toLocaleTimeString()), l.line));
@@ -363,15 +363,15 @@ function renderTry() {
   tryBody.textContent = '';
   const info = infoOf(selected);
   if (!info) {
-    tryBody.append(h('div', { class: 'mac-empty' }, dirty ? 'Save & load the extension to try it.' : 'Select an extension.'));
+    tryBody.append(es.note(dirty ? 'Save & load the extension to try it' : list.length ? 'Select an extension' : 'Nothing to try yet'));
     return;
   }
   if (!info.enabled) {
-    tryBody.append(h('div', { class: 'mac-empty' }, 'This extension is disabled. Tick it in the list to run it.'));
+    tryBody.append(es.note(es.done('This extension is disabled', 'Tick it in the list to run it.')));
     return;
   }
   if (!isRunning(info.id)) {
-    tryBody.append(h('div', { class: 'mac-empty' }, 'Starting…'));
+    tryBody.append(es.note('Starting…'));
     return;
   }
   const { menu, transforms } = actionsOf(info.id);
@@ -461,7 +461,7 @@ function renderStore() {
       return tr;
     })));
   storeBody.textContent = '';
-  storeBody.append(rows.length ? table : h('div', { class: 'mac-empty' }, 'No extension matches the filter.'));
+  storeBody.append(rows.length ? table : es.note(es.noMatch('')));
   renderStoreDetail();
 }
 

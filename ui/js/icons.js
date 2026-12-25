@@ -78,6 +78,7 @@ const P = {
   cookie: '<path d="M12 3a9 9 0 1 0 9 9 3.5 3.5 0 0 1-4-4.5A3.5 3.5 0 0 1 12 3z"/><circle cx="9" cy="10" r="1"/><circle cx="14" cy="14" r="1"/><circle cx="10.5" cy="15.5" r="1"/>',
   gauge:'<path d="M3.5 16a8.5 8.5 0 1 1 17 0"/><path d="m12 16 4.2-5.2"/><circle cx="12" cy="16" r="1.4"/><path d="M6.5 16h1M16.5 16h1"/>',
   braces:'<path d="M8 3.5c-2 0-3 1-3 3v2.3c0 1.4-.8 2.4-2 3.2 1.2.8 2 1.8 2 3.2v2.3c0 2 1 3 3 3M16 3.5c2 0 3 1 3 3v2.3c0 1.4.8 2.4 2 3.2-1.2.8-2 1.8-2 3.2v2.3c0 2-1 3-3 3"/><path d="M9.5 12h.01M12 12h.01M14.5 12h.01"/>',
+  bug: '<rect x="8" y="7" width="8" height="12.5" rx="4"/><path d="M12 11.5v8M9.2 3.8 10.6 7M14.8 3.8 13.4 7M3.5 13H8M16 13h4.5M4.6 7.4 8 10M19.4 7.4 16 10M4.6 19.4 8 16.4M19.4 19.4 16 16.4"/>',
   nuclei:'<circle cx="12" cy="12" r="1.8"/><ellipse cx="12" cy="12" rx="9" ry="3.6"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="3.6" transform="rotate(120 12 12)"/>',
   envelope:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6.2 8.5-6.2"/>',
   xml:'<path d="M8 4 3.5 12 8 20M16 4l4.5 8L16 20"/><path d="M13.5 4 10.5 20"/>',

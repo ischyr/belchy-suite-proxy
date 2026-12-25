@@ -6,6 +6,8 @@ import { initThemedSelects } from './select.js';
 import { createAttackResults } from './attackresults.js';
 import { initTheme } from './theme.js';
 import { initCaptcha } from './captcha.js';
+import { initExplainKey } from './explainblock.js';
+import { loadLicense } from './edition.js';
 
 const T = window.__TAURI__;
 const id = window.__ATTACK_ID__;
@@ -13,6 +15,7 @@ const id = window.__ATTACK_ID__;
 /** Forward "send to …" actions to the main window, which owns Repeater/Comparer/Decoder. */
 function send(kind, payload) {
   T.event.emit('ui:send', { kind, ...payload });
+  if (kind === 'explain') return toast('The explanation opens in the main window', 'ok', 2600);
   toast(`Sent to ${kind[0].toUpperCase() + kind.slice(1)} in the main window`, 'ok', 2200);
 }
 
@@ -29,6 +32,8 @@ async function main() {
   initTheme(); // follows the main window's appearance setting (shared storage)
   hydrateIcons();
   initCaptcha({ notify: false });
+  await loadLicense();
+  initExplainKey(() => toast('Select a result first', 'info', 2200));
   const results = createAttackResults({ send, saveText, storePrefix: 'win' });
   document.getElementById('attack-root').append(results.el);
 

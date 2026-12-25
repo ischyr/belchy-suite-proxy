@@ -3,6 +3,7 @@
 // proof replayed once, raised as an issue) or a short account of what it tried. Runs on the left,
 // the selected run's verdict + step log in the middle, the selected step's exchange below.
 import { h, toast, split, statusClass, esc, toggleSwitch, confirmDialog, contextMenu, copyText, modal, fmtBytes, toEditorText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -59,7 +60,7 @@ function stateTag(r) {
 function renderList() {
   listEl.replaceChildren();
   if (!runs.length) {
-    listEl.append(h('div', { class: 'mac-empty' }, 'No runs yet.'));
+    listEl.append(es.note('No runs yet', 'sm'));
     return;
   }
   for (const r of runs) {
@@ -166,12 +167,12 @@ async function showStep(s) {
   stepMeta.replaceChildren(h('b', {}, `Step ${s.n}`), ` · ${s.why || s.kind}`);
   if (s.entry == null) {
     reqPane.setEmpty(s.kind === 'blocked' ? `Not sent — ${s.note}` : s.note || 'No request');
-    respPane.setEmpty('');
+    respPane.setEmpty('No response');
     return;
   }
   const e = await getEntry(s.entry).catch(() => null);
   if (my !== token) return;
-  if (!e) { reqPane.setEmpty('This request is no longer in History'); respPane.setEmpty(''); return; }
+  if (!e) { reqPane.setEmpty('This request is no longer in History'); respPane.setEmpty('No response'); return; }
   reqPane.setMessage(e.request, { title: 'Request', meta: fmtBytes(e.request.size) });
   if (s.payload) reqPane.setSearch(s.payload);
   if (e.response) {
@@ -272,15 +273,16 @@ export function init(root) {
     listEl);
   headEl = h('div', { class: 'card-head ap-head' });
   verdictEl = h('div', { class: 'ap-vwrap' });
-  table = new VTable({ columns: stepColumns(), sort: { key: 'n', dir: 1 }, storeKey: 'autopilot-steps', empty: 'No steps yet', onSelect: (s) => { selStep = s.n; showStep(s); }, rowClass: (s) => 'ap-row-' + s.kind + (s.signals?.length ? ' ap-row-sig' : '') });
+  table = new VTable({ columns: stepColumns(), sort: { key: 'n', dir: 1 }, storeKey: 'autopilot-steps', empty: () => (cur?.state === 'running' ? es.busy('The first step is on its way.') : es.done('No steps', 'The run ended before its first request.')), onSelect: (s) => { selStep = s.n; showStep(s); }, rowClass: (s) => 'ap-row-' + s.kind + (s.signals?.length ? ' ap-row-sig' : '') });
   stepMeta = h('span', { class: 'iw-meta' });
   reqPane = createMessagePane({ title: 'Request', empty: 'Select a step', storeKey: 'ap-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => cur?.target }) });
-  respPane = createMessagePane({ title: 'Response', empty: '', storeKey: 'ap-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => cur?.target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a step', storeKey: 'ap-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => cur?.target }) });
+  table.link(reqPane, respPane);
   const steps = h('div', { class: 'card ap-steps' }, h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Steps'), h('div', { class: 'spacer' })), table.el);
   const detail = h('div', { class: 'card ap-detail' }, h('div', { class: 'card-head' }, stepMeta), split([reqPane.el, respPane.el], { dir: 'h', key: 'ap-msg' }));
   mainEl = h('div', { class: 'ap-main' }, h('div', { class: 'card ap-runcard' }, headEl, verdictEl), split([steps, detail], { dir: 'v', key: 'ap-v', initial: 0.5 }));
-  emptyEl = h('div', { class: 'card ap-empty' },
-    h('div', {}, 'Right-click a request in History, Repeater or any request editor › ', h('b', {}, 'Autopilot a parameter…'), '. The agent works that one parameter within a request budget and ends with a proven finding or what it tried.'));
+  emptyEl = h('div', { class: 'card ap-empty' }, es.note(es.idle('Not started yet',
+    ['Right-click a request in History, Repeater or any request editor › ', h('b', {}, 'Autopilot a parameter…'), '. The agent works that one parameter within a request budget and ends with a proven finding or what it tried.'], 'pilot')));
   root.append(h('div', { class: 'ap-page' }, split([left, h('div', { class: 'ap-right' }, emptyEl, mainEl)], { dir: 'h', key: 'ap-h', initial: 0.22 })));
   renderRun();
   load();

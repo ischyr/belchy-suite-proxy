@@ -1,4 +1,5 @@
 import { h, throttle, store, save, statusClass, hostLabel, esc, fmtBytes, split, confirmDialog, toEditorText, modal, toast, contextMenu, formDialog } from '../util.js';
+import * as es from '../emptystate.js';
 import { compile, suggest, KEYS } from '../hfilter.js';
 import { openTrash } from '../trash.js';
 import { createInspector, inspectorToggle, withInspector } from '../inspector.js';
@@ -57,8 +58,8 @@ function importDialog() {
 }
 import { state, on, emit, rowById } from '../store.js';
 import { inScope } from '../scopematch.js';
-import { entryShortcuts, getEntry } from '../actions.js';
-import { entryMenu, viewerMenu } from '../menus.js';
+import { entryShortcuts, getEntry, annotateMany, deleteEntries, sendManyToRepeater, togglePins } from '../actions.js';
+import { entryMenu, rowsMenu, entriesItems, editComments, highlightItems, viewerMenu } from '../menus.js';
 import { pinnedIds, isPinned, togglePin, setPinned, movePin, clearPins, restorePins } from '../pins.js';
 import { pget, pset } from '../pstore.js';
 import { noteView, registerKind, registerSource, reqBadge } from '../recent.js';
@@ -133,6 +134,7 @@ export function entryPanes(prefix) {
   const reqPane = createMessagePane({
     title: 'Request',
     empty: 'Select a request',
+    waiting: 'No request yet',
     storeKey: prefix + '-req',
     menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target }),
   });
@@ -166,7 +168,7 @@ export function entryLoader(reqPane, respPane, onLoaded = () => {}) {
     onLoaded(e);
     if (!e) {
       reqPane.setEmpty('Entry no longer available');
-      respPane.setEmpty('');
+      respPane.setEmpty('No response');
       return;
     }
     reqPane.setMessage(e.request, { title: e.url, meta: fmtBytes(e.request.size), animate });
@@ -441,6 +443,25 @@ export function init(root) {
     }
     renderViews();
   }, 1000);
+  // ---- several rows selected: their actions take the place of the views, so no row moves
+  const selCount = h('b', {});
+  const menuAt = (el, items) => { const r = el.getBoundingClientRect(); contextMenu(r.left, r.bottom + 4, items); };
+  const selBtn = (label, ic, title, run) => h('button', { class: 'btn ghost sm', title, onclick: (e) => run(table.selectedIds(), e.currentTarget) }, iconEl(ic), label);
+  const selBar = h('div', { class: 'hv-sel', hidden: true, role: 'toolbar', 'aria-label': 'Selected requests' },
+    h('span', { class: 'hv-sel-n' }, selCount, ' selected'),
+    selBtn('Repeater', 'repeater', 'One Repeater tab for each (Ctrl+R)', (ids) => sendManyToRepeater(ids)),
+    selBtn('Highlight', 'edit', 'Give them all a colour', (ids, el) => menuAt(el, highlightItems(null, (name) => annotateMany(ids, 'highlight', name)))),
+    selBtn('Comment…', 'file', 'One comment for all of them', (ids) => editComments(ids)),
+    selBtn('Pin', 'star', 'Pin them to the top of History, or unpin them (Ctrl+B)', (ids) => togglePins(ids)),
+    selBtn('Delete', 'trash', 'Move them to the trash (Del)', (ids) => deleteEntries(ids)),
+    selBtn('More', 'more', 'Everything else you can do with them', (ids, el) => menuAt(el, entriesItems(ids))),
+    h('span', { class: 'spacer' }),
+    h('button', { class: 'btn ghost sm', title: 'Back to one row (Esc)', onclick: () => { table.select(table.selectedId); table.el.focus({ preventScroll: true }); } }, iconEl('x'), 'Clear selection'));
+  const showSelection = (n) => {
+    selBar.hidden = !(n > 1);
+    viewBar.classList.toggle('covered', n > 1);
+    if (n > 1) selCount.textContent = n.toLocaleString();
+  };
   viewApi = { apply: (i) => applyView(i < 0 ? null : views[i] || null), saveAs, list: () => views };
 
   const { reqPane, respPane, load } = entryPanes('h');
@@ -463,11 +484,14 @@ export function init(root) {
     columns: [pinColumn(), ...historyColumns()],
     sort: { key: 'id', dir: -1 },
     storeKey: 'history',
-    empty: 'No requests yet — point your browser at the proxy',
+    empty: () => (state.rows.length ? es.noMatch() : es.idle('No requests yet', 'Press Browser at the top, or point your own browser at the proxy. Every request is listed here.', 'history')),
     onSelect: (r) => { load(r.id); markPinned(); noteView('history', recentReq(r)); },
-    onContext: (r, e) => entryMenu(r.id, e),
+    onContext: (r, e) => rowsMenu(table.selectedIds(), e),
     rowClass,
+    multi: true,
+    onMulti: (n) => showSelection(n),
   });
+  table.link(reqPane, respPane);
   table.rowsEl.addEventListener('click', (e) => {
     const b = e.target.closest('.pin-btn');
     const row = b && e.target.closest('.vt-row');
@@ -615,7 +639,7 @@ export function init(root) {
   renderPins();
   on('pins', () => { renderPins(); table.schedule(); });
   const bottom = split([reqPane.el, respPane.el], { dir: 'h', key: 'history-h' });
-  root.append(toolbar, viewBar, split([card, withInspector(bottom, insp)], { dir: 'v', key: 'history-v', initial: 0.45 }));
+  root.append(toolbar, h('div', { class: 'hv-wrap' }, viewBar, selBar), split([card, withInspector(bottom, insp)], { dir: 'v', key: 'history-v', initial: 0.45 }));
   setQuery(f.query, { quiet: true });
   renderViews();
 
@@ -626,16 +650,14 @@ export function init(root) {
     if (table.selectedId != null && ids.includes(table.selectedId)) selectedRefresh();
   });
   on('history-cleared', () => {
-    table.selectedId = null;
+    table.select(null);
     load(null);
     refresh();
     renderPins();
   });
   on('history-deleted', (ids) => {
-    if (ids.includes(table.selectedId)) {
-      table.selectedId = null;
-      load(null);
-    }
+    if (ids.includes(table.selectedId)) load(null);
+    table.forget(ids);
     refresh();
     renderPins();
   });
@@ -713,7 +735,9 @@ export function hide() {
 
 /** Ctrl+K palette: the selected history entry. */
 export function paletteContext() {
-  return table && table.selectedId != null ? { entryId: table.selectedId } : null;
+  if (!table || table.selectedId == null) return null;
+  const ids = table.selectedIds();
+  return ids.length > 1 ? { label: `${ids.length.toLocaleString()} selected requests`, where: 'History', items: () => entriesItems(ids) } : { entryId: table.selectedId };
 }
 
 export function onKey(e) {
@@ -724,7 +748,7 @@ export function onKey(e) {
     viewApi.apply(n === 0 ? -1 : n - 1);
     return;
   }
-  entryShortcuts(e, table.selectedId);
+  entryShortcuts(e, table.selectedIds());
 }
 
 /** Ctrl+K: the saved views, and saving the current filter as one. */

@@ -1,6 +1,6 @@
 [package]
 name = "belchy"
-version = "0.4.0"
+version = "0.5.0"
 description = "Belchy - a fast intercepting HTTP(S) proxy for web security testing"
 edition = "2021"
 
@@ -16,7 +16,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process"] }
 # TLS: ring backend only (no cmake / NASM needed on Windows)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

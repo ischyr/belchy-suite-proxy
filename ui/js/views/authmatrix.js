@@ -2,6 +2,7 @@
 // vault) and anonymously, in one run, and read the result as a table — request × identity. A
 // low-privilege identity that gets the original session's answer is flagged (broken access control).
 import { h, toast, split, debounce, statusClass, esc, fmtBytes, toggleSwitch, confirmDialog, contextMenu, copyText } from '../util.js';
+import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
@@ -159,6 +160,7 @@ function renderProgress() {
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
   progBar.style.width = (p.running || p.done ? pct : 0) + '%';
   progEl.classList.toggle('on', !!p.running);
+  table?.refreshEmpty();
   progEl.querySelector('.am-prog-t').textContent = p.running ? `Replaying ${p.done} / ${p.total}` : p.total ? `Done · ${p.done} / ${p.total}${p.finished && p.started ? ` in ${Math.max(1, Math.round((p.finished - p.started) / 1000))} s` : ''}` : 'Not run yet';
 }
 
@@ -171,7 +173,7 @@ async function showCell() {
   if (sel.row == null) { reqPane.setEmpty('Select a request'); respPane.setEmpty(''); detailMeta.textContent = ''; return; }
   const v = await invoke('authmatrix_cell', { row: sel.row, col: sel.col }).catch(() => null);
   if (my !== token) return;
-  if (!v) { reqPane.setEmpty('This result is gone'); respPane.setEmpty(''); return; }
+  if (!v) { reqPane.setEmpty('This result is gone'); respPane.setEmpty('No response'); return; }
   const row = v.row;
   detailMeta.innerHTML = '';
   if (sel.col == null) detailMeta.innerHTML = `Original · <span class="${statusClass(row.orig_status)}">${row.orig_status}</span> · ${fmtBytes(row.orig_length)}`;
@@ -310,7 +312,8 @@ export function init(root) {
     columns: [],
     sort: { key: 'id', dir: 1 },
     storeKey: 'authmatrix',
-    empty: 'Pick the accounts above (each needs a session), then Run matrix',
+    empty: () => (rows.length ? es.noMatch() : progress?.running ? es.busy()
+      : es.idle('Not started yet', 'Pick the accounts above (each needs a session), then press Run matrix.', 'matrix')),
     onSelect: (r) => { sel.row = r.id; sel.col = clickedCol != null && clickedCol >= 0 ? clickedCol : sel.col; showCell(); },
     onContext: rowMenu,
     rowClass: (r) => 'av-row-' + r.flag,
@@ -333,7 +336,8 @@ export function init(root) {
   detailMeta = h('span', { class: 'av-detail-meta' });
   const tgt = () => { const r = rows.find((x) => x.id === sel.row); return r ? r.target : null; };
   reqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'am-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: tgt }) });
-  respPane = createMessagePane({ title: 'Response', empty: '', storeKey: 'am-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: tgt }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'am-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: tgt, request: () => reqPane.text() }) });
+  table.link(reqPane, respPane);
   const detail = h('div', { class: 'card av-detail' }, h('div', { class: 'card-head' }, segEl, detailMeta), split([reqPane.el, respPane.el], { dir: 'h', key: 'am-msg' }));
 
   root.append(h('div', { class: 'am-page' }, setup, split([results, detail], { dir: 'v', key: 'am-v', initial: 0.55 })));
