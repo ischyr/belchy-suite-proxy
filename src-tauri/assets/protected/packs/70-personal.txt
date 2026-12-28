@@ -1,0 +1,233 @@
+# Personal data. Numbers must pass their checksum, and most need a matching field name next to them.
+@title Personal data
+@tags privacy, info-disclosure
+@sev medium
+@conf firm
+@n response.header.content-type (?i)javascript|text/css
+@desc The answer contains what looks like a {name}. The number passes its checksum. See whose it is and whether the person who asked may see it.
+@fix Return personal numbers only where the page needs them, mask them (last digits only), check who asks for which record, and send Cache-Control: no-store.
+@report Found: {{match}}
+= pii-iban | Bank account number (IBAN)
+/ \b([A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?)\b
+v iban
++ {"iban":"DE89370400440532013000"}
+- {"code":"DE89370400440532013001"}
+= pii-us-ssn | US Social Security number | high
+/ (?i)(?:ssn|social[ _-]?security)[^<>\n]{0,30}?\b((?:00[1-9]|0[1-9]\d|[1-578]\d\d|6[0-57-9]\d|66[0-57-9])-(?:0[1-9]|[1-9]\d)-(?:000[1-9]|00[1-9]\d|0[1-9]\d\d|[1-9]\d{3}))\b
+. The answer contains what looks like a US Social Security number, next to a matching field name.
++ {"ssn":"219-09-9998"}
+= pii-ro-cnp | Romanian personal number (CNP) | high
+/ (?i)(?:cnp|cod[ _]?numeric)[^\d\n]{1,30}([1-8]\d{12})\b
+v ro-cnp
++ {"cnp":"1800101221144"}
+- {"cnp":"1800101221145"}
+= pii-es-dni | Spanish identity number (DNI or NIE)
+/ (?i)(?:dni|nie|nif|documento)[^A-Z0-9\n]{1,20}([XYZ]?\d{7,8}[A-Z])\b
+v es-dni
++ {"dni":"12345678Z"}
+= pii-it-cf | Italian tax code (codice fiscale)
+/ \b([A-Z]{6}\d{2}[ABCDEHLMPRST]\d{2}[A-Z]\d{3}[A-Z])\b
+v it-cf
+w response.body (?i)codice|fiscale|\bcf\b|tax|cod_?fisc
++ {"codice_fiscale":"RSSMRA85T10A562S"}
+= pii-fr-nir | French social security number (NIR) | high
+/ (?i)(?:nir|s(?:é|e)curit(?:é|e)[ _]sociale|num_?secu|insee)[^\d\n]{1,30}([12] ?\d{2} ?(?:0[1-9]|1[0-2]) ?\d{2} ?\d{3} ?\d{3} ?\d{2})\b
+v fr-nir
++ {"nir":"255081416802538"}
+= pii-de-steuer | German tax number (Steuer-ID)
+/ (?i)(?:steuer[ _-]?(?:id(?:entifikationsnummer)?|nummer|nr)|idnr|tax_?id)[^\d\n]{1,20}([1-9]\d{10})\b
+v de-steuer
++ {"steuerId":"86095742719"}
+= pii-nl-bsn | Dutch citizen number (BSN) | high
+/ (?i)(?:bsn|burgerservice\w*|sofi)[^\d\n]{1,20}(\d{9})\b
+v nl-bsn
++ {"bsn":"111222333"}
+- {"bsn":"111222334"}
+= pii-be-rn | Belgian national number | high
+/ (?i)(?:rijksregister\w*|registre[ _]?national|national_?(?:number|register\w*)|insz|niss)[^\d\n]{1,20}(\d{2}\.?\d{2}\.?\d{2}-?\d{3}\.?\d{2})\b
+v be-rn
++ {"rijksregisternummer":"85.07.30-033.28"}
+= pii-pl-pesel | Polish personal number (PESEL) | high
+/ (?i)pesel[^\d\n]{1,20}(\d{11})\b
+v pl-pesel
++ {"pesel":"44051401359"}
+= pii-pt-nif | Portuguese tax number (NIF)
+/ (?i)(?:contribuinte|nif)[^\d\n]{1,20}([125689]\d{8})\b
+v pt-nif
++ {"nif":"123456789"}
+= pii-fi-hetu | Finnish personal identity code | high
+/ \b((?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])\d{2}[-+A]\d{3}[0-9A-FHJ-NPR-Y])\b
+v fi-hetu
+w response.body (?i)hetu|henkil|personal
++ {"hetu":"131052-308T"}
+= pii-ch-ahv | Swiss social security number (AHV) | high
+/ \b(756\.\d{4}\.\d{4}\.\d{2})\b
+v ch-ahv
++ AHV 756.9217.0769.85
+= pii-se-pnr | Swedish personal number | high
+/ (?i)person_?(?:nummer|nr)[^\d\n]{1,20}((?:19|20)?\d{2}(?:0[1-9]|1[0-2])\d{2}[-+]?\d{4})\b
+. The answer contains what looks like a Swedish personal number, next to a matching field name.
++ {"personnummer":"811228-9874"}
+= pii-dk-no | Danish or Norwegian personal number | high
+/ (?i)(?:cpr(?:_?(?:nr|nummer|number))?|f(?:ø|o)dselsnummer|fnr)[^\d\n]{1,20}((?:0[1-9]|[1-7]\d)(?:0[1-9]|[1-5]\d)\d{2}-?\d{4,5})\b
+. The answer contains what looks like a Danish CPR or Norwegian birth number, next to a matching field name.
++ {"cpr":"010180-1234"}
+= pii-cz-rc | Czech or Slovak birth number | high
+/ (?i)(?:rodn(?:e|é|y|ý)[ _]?(?:c|č)(?:i|í)slo|birth_?number|\brc)[^\d\n]{1,20}(\d{6}/?\d{4})\b
+v cz-rc
++ {"rodne_cislo":"780123/3539"}
+= pii-bg-egn | Bulgarian personal number (EGN) | high
+/ (?i)(?:egn|егн)[^\d\n]{1,20}(\d{10})\b
+v bg-egn
++ {"egn":"7523169263"}
+= pii-hr-oib | Croatian personal number (OIB)
+/ (?i)oib[^\d\n]{1,20}(\d{11})\b
+v hr-oib
++ {"oib":"69435151530"}
+= pii-uk-nino | UK National Insurance number | high
+/ (?i:national[ _-]?insurance|nino|ni_?number)[^A-Z0-9\n]{1,20}([A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z] ?\d{2} ?\d{2} ?\d{2} ?[A-D])\b
+. The answer contains what looks like a UK National Insurance number, next to a matching field name.
++ {"national_insurance":"AB123456C"}
+= pii-uk-nhs | UK NHS number | high
+/ (?i)nhs[ _-]?(?:number|no|num)?[^\d\n]{1,20}(\d{3}[ -]?\d{3}[ -]?\d{4})\b
+v uk-nhs
++ {"nhs_number":"9434765919"}
+= pii-tr-tckn | Turkish identity number | high
+/ (?i)(?:tckn|tc_?(?:kimlik)?_?no|kimlik_?no)[^\d\n]{1,20}([1-9]\d{10})\b
+v tr-tckn
++ {"tckn":"10000000146"}
+= pii-br-cpf | Brazilian personal tax number (CPF) | high
+/ \b(\d{3}\.\d{3}\.\d{3}-\d{2})\b
+v br-cpf
++ CPF 529.982.247-25
+- CPF 529.982.247-26
+= pii-br-cnpj | Brazilian company number (CNPJ) | info
+/ \b(\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2})\b
+v br-cnpj
+. A company number is public. In a list of customers it still shows who does business with you.
++ CNPJ 11.222.333/0001-81
+= pii-mx-curp | Mexican identity code (CURP) | high
+/ \b([A-Z][AEIOUX][A-Z]{2}\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[HMX](?:AS|BC|BS|CC|CL|CM|CS|CH|DF|DG|GT|GR|HG|JC|MC|MN|MS|NT|NL|OC|PL|QT|QR|SP|SL|SR|TC|TS|TL|VZ|YN|ZS|NE)[B-DF-HJ-NP-TV-Z]{3}[0-9A-Z]\d)\b
+w response.body (?i)curp
+. The answer contains what looks like a Mexican CURP.
++ {"curp":"GODE561231HDFRRL09"}
+= pii-in-aadhaar | Indian Aadhaar number | high
+/ (?i)(?:aadha?ar|uidai|uid_?number)[^\d\n]{1,20}([2-9]\d{3} ?\d{4} ?\d{4})\b
+v in-aadhaar
++ {"aadhaar":"234567890124"}
+= pii-in-pan | Indian tax number (PAN)
+/ (?i:pan(?:_?(?:no|number|card))?)["'\s:=>]{1,8}([A-Z]{3}[ABCFGHLJPT][A-Z]\d{4}[A-Z])\b
+. The answer contains what looks like an Indian PAN, next to a matching field name.
++ {"pan":"ABCPE1234F"}
+= pii-cn-id | Chinese resident identity number | high
+/ \b([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx])\b
+v cn-id
+w response.body (?i)id_?card|identity|身份证|id_?no|sfz|id_?number
++ {"idCard":"11010519491231002X"}
+= pii-kr-rrn | Korean resident number | high
+/ \b(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-[1-4]\d{6})\b
+. The answer contains what looks like a Korean resident registration number.
++ 900101-1234567
+= pii-za-id | South African identity number | high
+/ (?i)(?:said|sa_?id|id_?(?:number|no))[^\d\n]{1,20}(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{4}[01]\d{2})\b
+v luhn
++ {"id_number":"8001015009087"}
+= pii-ca-sin | Canadian social insurance number | high
+/ (?i)(?:\bsin|social[ _-]?insurance(?:[ _-]?number)?|sin_?number)[^\d\n]{1,20}(\d{3}[ -]?\d{3}[ -]?\d{3})\b
+v luhn
++ {"social_insurance_number":"046 454 286"}
+= pii-au-tfn | Australian tax file number | high
+/ (?i)(?:tfn|tax_?file_?(?:number|no))[^\d\n]{1,20}(\d{3} ?\d{3} ?\d{3})\b
+v au-tfn
++ {"tfn":"123456782"}
+= pii-us-npi | US health provider number (NPI) | info
+/ (?i)\bnpi[^\d\n]{1,20}([12]\d{9})\b
+v us-npi
+. NPI numbers are public. Next to patient data they show who treats whom.
++ {"npi":"1234567893"}
+= pii-us-bank | US bank account with routing number | high
+/ (?i)(?:routing|aba|rtn)[ _-]?(?:number|no|num|transit)?[^\d\n]{1,20}(\d{9})\b
+v us-aba
++ {"routing_number":"021000021","account_number":"1234567"}
+= pii-passport-mrz | Passport machine-readable zone | high
+/ (P<[A-Z]{3}[A-Z<]{39}\r?\n[A-Z0-9<]{9}\d[A-Z]{3}\d{7}[MFX<]\d{7}[A-Z0-9<]{14}\d{2})
+v mrz
++ P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<
++ L898902C36UTO7408122F1204159ZE184226B<<<<<10
+= pii-passport-number | Passport or identity card number field
+/ (?i)"((?:passport|id_?card|identity_?card|national_?id|driving_?licen[cs]e|driver_?licen[cs]e)_?(?:number|no|num)?"\s*:\s*"[A-Z0-9 -]{6,16})"
+. A field holds the number of an identity document.
++ {"passport_number":"X1234567"}
+= pii-vin | Vehicle identification number (VIN) | low
+/ (?i:vin|chassis|fahrgestell\w*)["'\s:=>]{1,12}([A-HJ-NPR-Z0-9]{17})\b
+v vin
+. The number identifies a car, and with it its owner.
++ {"vin":"1M8GDM9AXKP042788"}
+= pii-imei | Phone serial number (IMEI) | low
+/ (?i)imei[^\d\n]{1,12}(\d{15})\b
+v imei
+. The number identifies a phone, and with it its owner.
++ {"imei":"490154203237518"}
+= pii-dob | Date of birth in an answer
+/ (?i)"((?:date_?of_?birth|birth_?(?:date|day)|dob|geburtsdatum)"\s*:\s*"?\d[\d./T:Z-]{5,24})"?
+. A field holds a date of birth.
++ {"date_of_birth":"1984-03-12"}
+= pii-health | Health data in an answer | high | tentative
+/ (?i)"((?:diagnos[ei]s|blood_?type|icd_?(?:10|9)?(?:_?code)?|medications?|allergies|medical_?(?:history|record_?number|conditions?)|mrn|patient_?id|hiv_?status|pregnan\w*|disabilit\w+)"\s*:\s*["\[]?[^,}\n]{2,80})
+. A field holds data about somebody's health.
++ {"patient":"x","diagnosis":"J45.0 asthma"}
+= pii-special | Religion, ethnicity, politics or sexuality in an answer | high | tentative
+/ (?i)"((?:religion|ethnicity|race|sexual_?orientation|political_?(?:views?|party|affiliation)|union_?member(?:ship)?|criminal_?record)"\s*:\s*"[^"\n]{2,80})"
+. A field holds data that the GDPR protects specially (Article 9 or 10).
++ {"religion":"none","ethnicity":"x"}
+= pii-salary | Salary or credit data in an answer | medium | tentative
+/ (?i)"((?:salary|gross_?salary|net_?salary|monthly_?income|annual_?income|credit_?score|account_?balance|net_?worth)"\s*:\s*"?[\d.,]{3,})
+. A field holds income, balance or credit rating of a person.
++ {"name":"Ana","salary":5200}
+= pii-location | Exact position of a person in an answer | medium | tentative
+/ (?i)"(?:last_?(?:known_?)?location|current_?location|home_?location|user_?location|geo_?location)"\s*:\s*[{"\[][^}\]\n]{0,40}?(-?\d{1,3}\.\d{4,}[^}\]\n]{1,40}?-?\d{1,3}\.\d{4,})
+. A field shows where somebody is, or lives, to within a few metres.
++ {"last_location":{"lat":44.426767,"lng":26.102538}}
+= pii-email-list | Many e-mail addresses in one answer | low | firm
+h content-type (?i)json|csv|xml
+/ ((?:@[\w-]+\.[a-z]+\b[^@]+){10})
+. The answer contains at least ten e-mail addresses: probably a list of users.
+! Give each caller only the records they need, and limit page sizes.
++ ["a1@x.test","a2@x.test","a3@x.test","a4@x.test","a5@x.test","a6@x.test","a7@x.test","a8@x.test","a9@x.test","b1@x.test","b2@x.test"]
++h Content-Type: application/json
+= pii-phone-list | Telephone numbers in an API answer | low | tentative
+h content-type (?i)json
+/ (?i)"((?:mobile|phone|telephone|cell|tel)(?:_?(?:number|no|phone))?"\s*:\s*"\+?\d[\d ()-]{7,18})"
+. A field holds a telephone number. For other people's records, that is personal data.
++ {"name":"Ana","phone":"+40 721 000 000"}
++h Content-Type: application/json
+= pii-address | Home address in an API answer | low | tentative
+h content-type (?i)json
+/ (?i)"((?:street(?:_?(?:address|name|1))?|address_?line_?1|home_?address|billing_?address|shipping_?address)"\s*:\s*(?:"[^"\n]{5,120}|\{\s*"[^}\n]{5,160}))
+. A field holds a street address. For other people's records, that is personal data.
++ {"street_address":"Main Street 12"}
++h Content-Type: application/json
+= pii-card-fields | Card security code or expiry in an answer | high
+/ (?i)"((?:cvv2?|cvc2?|card_?(?:cvv|cvc|security_?code)|security_?code)"\s*:\s*"?\d{3,4})\b
+t privacy, pci
+. The answer contains a card's security code. PCI DSS forbids storing it at all after the payment.
+! Delete stored security codes, and let the payment provider collect cards.
++ {"cvv":"123"}
+= pii-crypto-wallet | Bitcoin address | info
+/ \b((?:bc1[a-z0-9]{39,59}|[13][1-9A-HJ-NP-Za-km-z]{25,34}))\b
+v btc
+w response.body (?i)bitcoin|btc|wallet
+. A Bitcoin address shows all payments to it. On a page that shouldn't have one, it can mean the site was changed.
+! Check that the address is yours.
++ Donate bitcoin: 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa
+= pii-seed-phrase | Wallet recovery phrase or key field | critical | tentative
+/ (?i)"((?:mnemonic|seed_?phrase|recovery_?phrase|wallet_?(?:private_?)?key|private_?key_?(?:hex|wif))"\s*:\s*"[^"\n]{30,300})"
+. Whoever has the phrase or key owns the wallet and everything in it.
+! Never let a wallet key leave the user's device.
++ {"mnemonic":"legal winner thank year wave sausage worth useful legal winner thank yellow"}
+= pii-chat-support | Internal note about a customer | low | tentative
+h content-type (?i)json
+/ (?i)"((?:internal_?note|agent_?note|staff_?note|customer_?note|support_?note|moderator_?note)s?"\s*:\s*"[^"\n]{8,200})"
+. The answer contains a note staff wrote about somebody.
++ {"agent_note":"Customer is always difficult"}
++h Content-Type: application/json

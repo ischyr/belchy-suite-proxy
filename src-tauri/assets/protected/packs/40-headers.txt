@@ -1,0 +1,635 @@
+# Response headers: cookies, CORS, CSP, caching, leaks.
+@title Cookies and sessions
+@tags cookies, session
+@sev low
+@conf firm
+@once host
+@desc {name}.
+@fix Set session cookies as __Host-name=…; Path=/; Secure; HttpOnly; SameSite=Lax, with a random value of at least 128 bits that is replaced at login and removed at logout.
+@report Cookie: {{match}}
+= cookie-secure-prefix | __Secure- cookie without the Secure attribute | medium | certain
+f cookie-secure-prefix
+. The name promises a secure cookie, but Secure is missing. Browsers refuse such a cookie, so the feature behind it silently fails.
++ x
++h Set-Cookie: __Secure-sid=abc; Path=/
+-h Set-Cookie: __Secure-sid=abc; Path=/; Secure
+= cookie-host-prefix | __Host- cookie that breaks the prefix rules | medium | certain
+f cookie-host-prefix
+. A __Host- cookie needs Secure, Path=/ and no Domain. Browsers refuse this one, so the feature behind it silently fails.
++h Set-Cookie: __Host-sid=abc; Path=/app; Secure
+-h Set-Cookie: __Host-sid=abc; Path=/; Secure; HttpOnly
+= cookie-parent-domain | Session cookie shared with the parent domain
+f cookie-parent-domain
+. The Domain attribute sends the session to every subdomain. One weak or taken-over subdomain is then enough to steal sessions of this application.
+! Leave Domain out, so the cookie stays with the host that set it.
++h Set-Cookie: PHPSESSID=abcdefghijklmnop; Domain=.example; Path=/
+-h Set-Cookie: PHPSESSID=abcdefghijklmnop; Path=/
+= cookie-long-session | Session cookie valid for more than 30 days
+f cookie-long-session
+. A stolen session keeps working for weeks, also from a shared or lost device.
+! Make the session end on the server after a period without use, and ask for the password again before sensitive actions.
++h Set-Cookie: session_id=abcdefghijklmnop; Max-Age=31536000
+-h Set-Cookie: session_id=abcdefghijklmnop; Max-Age=3600
+= cookie-duplicate | Cookie set twice in one response
+f cookie-duplicate
+. The response sets the same cookie twice with different values. Which one wins depends on the order; if one of them is a session that is still valid, it may leak or be fixed by an attacker.
+! Find the second place that sets it and remove it.
++h Set-Cookie: sid=aaaaaaaaaaaa; Path=/
++h Set-Cookie: sid=bbbbbbbbbbbb; Path=/
+-h Set-Cookie: sid=aaaaaaaaaaaa; Path=/
+= cookie-session-http | Session cookie set over plain HTTP | medium
+f cookie-session-http
+. Everyone on the way (Wi-Fi, provider) can read the session and use it.
+! Redirect HTTP to HTTPS before any session exists, set Secure, and add HSTS.
++u http
++h Set-Cookie: JSESSIONID=ABCDEFGHIJKLMNOP; Path=/
+-h Set-Cookie: JSESSIONID=ABCDEFGHIJKLMNOP; Path=/
+= cookie-weak-id | Short session identifier | high | tentative
+f cookie-weak-id
+. The session value is so short that it can be guessed by trying. Collect a few and look for a pattern (Sequencer).
++h Set-Cookie: sessionid=48213; Path=/
+-h Set-Cookie: sessionid=9f8e7d6c5b4a39281706f5e4d3c2b1a0; Path=/
+= cookie-from-param | Cookie value taken from the request | medium | tentative
+f cookie-from-param
+. A request parameter ends up in a cookie. A link can then plant a value in someone's browser: a fixed session, a wrong preference, or script if the cookie is printed later.
+! Set cookies only from values the server chose, or from a list of allowed ones.
++q GET /?lang=xx-planted-9
++h Set-Cookie: lang=xx-planted-9; Path=/
+-q GET /?lang=xx-planted-9
+-h Set-Cookie: lang=en; Path=/
+= login-keeps-session | Session ID not renewed at login | medium | tentative
+f login-keeps-session
+. The login succeeded, but the session cookie from before stays in use. Whoever knew that value (session fixation) is now signed in too.
+! Create a new session ID whenever someone signs in or gains rights.
++q POST /login
++r Cookie: PHPSESSID=abcdefghijklmnop
++b user=ana&password=Hq9xLm2
++s 302
++h Location: /home
+-q POST /login
+-r Cookie: PHPSESSID=abcdefghijklmnop
+-b user=ana&password=Hq9xLm2
+-s 302
+-h Location: /home
+-h Set-Cookie: PHPSESSID=zzzzzzzzzzzzzzzz; Path=/
+= logout-keeps-session | Logout does not clear the session cookie | low | tentative
+f logout-keeps-session
+. The logout answer neither replaces nor removes the session cookie. Send an old request again in Repeater: if it still works, the session lives on.
+! End the session on the server at logout, delete the cookie, and send Clear-Site-Data.
++q GET /logout
++r Cookie: sid=abcdefghijklmnop
++s 302
++h Location: /
+-q GET /logout
+-r Cookie: sid=abcdefghijklmnop
+-h Set-Cookie: sid=; Max-Age=0
+= cookie-known-hash | Cookie holds the hash of a simple value | high
+f cookie-known-hash
+. The cookie is the MD5 or SHA-1 of a small number or a common word. An attacker calculates the value for another user or role and sends that.
+! Use a random session ID and keep the user's identity on the server.
++h Set-Cookie: uid=21232f297a57a5a743894a0e4a801fc3; Path=/
+-h Set-Cookie: uid=9f8e7d6c5b4a39281706f5e4d3c2b1a0; Path=/
+= cookie-bigip | F5 BIG-IP cookie shows an internal address | low | certain
+h set-cookie (?i)BIGipServer[^=]*=(\d+\.\d+\.\d{4})
+v bigip
+. The load balancer's cookie contains address and port of the internal server, only written as numbers.
+! Turn on cookie encryption in the BIG-IP persistence profile.
++h Set-Cookie: BIGipServerpool_web=1677787402.36895.0000; path=/
+= cookie-f5-route | Load balancer cookie names an internal server | info
+h set-cookie (?im)^((?:SERVERID|ROUTEID|AWSALBTG?|NSC_[\w-]+|X-Mapping-\w+|SRV|balancer\w*)=(?:[a-z][\w-]*[a-z-]\d+|\.?\d+|[^;\s]*(?:web|app|node|srv|server)[^;\s]*))
+. The cookie shows which server handled the request, and lets you pick one: useful when only some servers are misconfigured.
+! Use opaque values, or encrypt the cookie in the load balancer.
++h Set-Cookie: SERVERID=web-03; path=/
+= cookie-flask-data | Flask session readable in the cookie | info
+h set-cookie (?im)^session=(\.?eJ[\w-]+\.[\w-]{5,}\.[\w-]{20,}|eyJ[\w-]*\.[\w-]{5,8}\.[\w-]{20,})
+v flask
+. Flask signs its session but doesn't encrypt it: everyone can read what is in there.
+! Keep only an ID in the session, or store sessions on the server.
++h Set-Cookie: session={flask:u8Kz0p:{"user_id":7}}~; HttpOnly; Path=/
+= cookie-flask-known-secret | Flask session signed with a known secret | critical | certain
+h set-cookie (?im)^session=(\.?eJ[\w-]+\.[\w-]{5,}\.[\w-]{20,}|eyJ[\w-]*\.[\w-]{5,8}\.[\w-]{20,})
+v flask-known-secret
+% The signing secret is: {{match}}
+. The secret is one from tutorials. Anyone can sign a session for any user, for example with flask-unsign.
+! Set SECRET_KEY to a long random value from the environment and restart: all sessions become invalid.
++h Set-Cookie: session={flask:secret:{"user_id":7}}~; HttpOnly; Path=/
+-h Set-Cookie: session={flask:u8Kz0p:{"user_id":7}}~; HttpOnly; Path=/
+= cookie-express-known-secret | Express session signed with a known secret | high | certain
+h set-cookie (?im)^connect\.sid=(s%3A[^;\s]+)
+v express-known-secret
+% The signing secret is: {{match}}
+. The secret is one from tutorials. Anyone can sign any session ID, so only the ID's length protects the sessions.
+! Set a long random secret from the environment.
++h Set-Cookie: connect.sid={express:keyboard cat:q8Zk2LmN0pRs7TuV}~; Path=/; HttpOnly
+-h Set-Cookie: connect.sid={express:x9!kk:q8Zk2LmN0pRs7TuV}~; Path=/; HttpOnly
+= cookie-rails-marshal | Rails session cookie in Marshal format | medium
+h set-cookie (?im)^([^=;\s]+=BAh[7bJ][A-Za-z0-9%+/=]{10,}--[a-f0-9]{40})
+. The cookie holds serialized Ruby objects that are signed but not encrypted. Whoever learns secret_key_base can run code on the server.
+! Update Rails and use the JSON cookie serializer with encrypted cookies.
++h Set-Cookie: _shop_session=BAh7{a40}--{h40}; path=/
+= cookie-json-data | Cookie with readable Base64 data | low
+h set-cookie (?im)^[^=;\s]+=((?:eyJ|W3si)[A-Za-z0-9+/_%-]{12,}={0,2})(?:;|$)
+v json
+. The cookie holds data as Base64, which everyone can read and change. Change a value and send it: if the application believes it, that is a way to other accounts or prices.
+! Keep the data on the server, or sign and encrypt the cookie.
++h Set-Cookie: prefs={b64::{"role":"user","id":7}}~; Path=/
+= cookie-email | Cookie with an e-mail address | low
+h set-cookie (?im)^([^=;\s]+=[^;\s]*[\w.+-]+(?:@|%40)[\w-]+\.[a-z]{2,10})
+. Personal data in a cookie travels with every request and stays on the device.
+! Store an ID instead.
++h Set-Cookie: user=ana%40shop.example; Path=/
+= cookie-password | Password kept in a cookie | high
+h set-cookie (?im)^((?:user_?|remember_?)?(?:pass(?:word|wd)?|pwd)=[^;\s]{3,})
+. The cookie stores the user's password (perhaps hashed). It is sent with every request and stays on the device.
+! Use a random remember-me token that the server can revoke.
++h Set-Cookie: password=5f4dcc3b; Path=/
+= cookie-jwt-readable | Token cookie readable by scripts | medium
+h set-cookie (?im)^([^=;\s]*(?:token|jwt|auth)[^=;\s]*=eyJ[\w-]+\.eyJ)
+n response.header.set-cookie (?im)^[^=;\s]*(?:token|jwt|auth)[^=;\s]*=eyJ[^\n]*;\s*httponly
+. The login token is in a cookie without HttpOnly, so one XSS is enough to copy it and use it elsewhere.
+! Add HttpOnly. If the page needs data from the token, send that data separately.
++h Set-Cookie: access_token=eyJ{b20}.eyJ{b20}.{b43}; Path=/; Secure
+= cookie-client-certain | Authentication state in a plain cookie | high | tentative
+h set-cookie (?im)^((?:logged_?in|is_?logged_?in|authenticated|is_?auth|user_?id|uid|username|login)=(?:true|yes|1|\d{1,7}|[a-z]{3,20}))(?:;|$)
+. The cookie names the user or says "signed in". Change it and send the request again: if the application believes it, anyone can be any user.
+! Take identity and login state from the server-side session only.
++h Set-Cookie: user_id=1042; Path=/
+
+@title Cross-origin access
+@tags cors, headers
+@sev medium
+@conf firm
+@once host
+@desc {name}.
+@fix Answer cross-origin requests only for a fixed list of origins, send Access-Control-Allow-Credentials only to those, and always add Vary: Origin.
+@report Header: {{match}}
+= cors-reflected-credentials | CORS reflects a foreign origin with credentials | high
+f cors-reflected-credentials
+. The answer allowed the origin of this request, which is another site, and lets it send cookies. If any origin is accepted, every website can read this data as the visitor. Repeat with a made-up origin to confirm.
++r Origin: https://evil.test
++h Access-Control-Allow-Origin: https://evil.test
++h Access-Control-Allow-Credentials: true
+-r Origin: https://app.shop.example
+-h Access-Control-Allow-Origin: https://app.shop.example
+-h Access-Control-Allow-Credentials: true
+= cors-no-vary | CORS answer depends on Origin without Vary | low
+f cors-no-vary
+. A cache can hand the answer made for one origin to another: requests fail at random, or a foreign origin is allowed.
++r Origin: https://app.shop.example
++h Access-Control-Allow-Origin: https://app.shop.example
+-r Origin: https://app.shop.example
+-h Access-Control-Allow-Origin: https://app.shop.example
+-h Vary: Origin
+= cors-http-origin | CORS trusts an unencrypted origin
+h access-control-allow-origin (?i)^(http://(?:[a-z][\w-]*\.)+[a-z]{2,}(?::\d+)?)$
+h access-control-allow-credentials (?i)true
+w request.url ^https:
+. An origin without HTTPS may read data with the visitor's cookies. Someone on the same network can answer for that origin and read the data.
++h Access-Control-Allow-Origin: http://app.shop.example
++h Access-Control-Allow-Credentials: true
+= cors-local-origin | CORS trusts localhost or an internal origin | low
+h access-control-allow-origin (?i)^(https?://(?:localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|[\w.-]+\.(?:local|internal|lan|test))(?::\d+)?)$
+. A development or internal origin is allowed in production. Programs on a visitor's own computer can serve pages from localhost and read the data.
++h Access-Control-Allow-Origin: http://localhost:3000
+= cors-foreign-origin | CORS trusts one other site with credentials | info
+f cors-origin-differs
+. A fixed other site may read answers with the visitor's cookies. A weakness there becomes a weakness here.
+! Check that the other site is yours and needs this.
++h Access-Control-Allow-Origin: https://partner.test
++h Access-Control-Allow-Credentials: true
+= cors-wildcard-credentials | CORS wildcard together with credentials | low
+h access-control-allow-origin ^\*$
+h access-control-allow-credentials (?i)(true)
+. Browsers refuse this combination. It shows that the author wanted to allow everyone with cookies: check whether another path or method reflects the origin.
++h Access-Control-Allow-Origin: *
++h Access-Control-Allow-Credentials: true
+= cors-wildcard-private | CORS wildcard on an answer for a signed-in user | medium | tentative
+h access-control-allow-origin ^(\*)$
+w request.headers (?im)^(?:authorization|x-api-key|x-auth-token): \S
+w response.status ^2
+. The request carried a token and the answer allows every origin. Any site that gets hold of a token, or runs in the same network, can read the data.
++r Authorization: Bearer abc
++h Access-Control-Allow-Origin: *
+= cors-many-origins | Several values in Access-Control-Allow-Origin | low | certain
+h access-control-allow-origin (\S+(?:,\s*|\s+)\S+)
+. The header may hold one origin only. Browsers refuse this answer, so the feature is broken or was "fixed" somewhere less careful.
++h Access-Control-Allow-Origin: https://a.example, https://b.example
+= cors-all-methods | CORS allows every method | info
+h access-control-allow-methods (\*|.*\bPUT\b.*\bDELETE\b.*|.*\bDELETE\b.*\bPUT\b.*)
+h access-control-allow-origin ^\*$
+. Every site may send writing requests (PUT, DELETE). Check that these methods need a token that other sites can't have.
+! List only the methods the interface needs.
++h Access-Control-Allow-Origin: *
++h Access-Control-Allow-Methods: GET, PUT, DELETE
+= cors-expose-secret | CORS exposes a sensitive header | low
+h access-control-expose-headers (?i)\b(authorization|set-cookie|x-csrf-token|x-xsrf-token|x-auth-token|x-api-key)\b
+. Pages of allowed origins may read this header from the answer.
+! Expose only headers the other site needs.
++h Access-Control-Expose-Headers: X-Auth-Token
+= cors-private-network | Access from public sites to a private network allowed | medium
+h access-control-allow-private-network (?i)^(true)$
+. The answer lets websites on the internet talk to this device in the visitor's private network.
+! Remove the header, or allow only known origins and require a login.
++h Access-Control-Allow-Private-Network: true
+= cors-long-preflight | CORS permission cached for more than a day | info
+h access-control-max-age ^(\d{6,})$
+. Browsers may keep a permission for a long time after you have withdrawn it.
+! Use at most 7200 seconds, which is all Chrome honours.
++h Access-Control-Max-Age: 864000
+= corp-cross-origin | Resource shared with every site | info
+h cross-origin-resource-policy (?i)^(cross-origin)$
+h content-type (?i)json
+. The header lets any site load this data into its own process, where side-channel attacks could read it.
+! Use same-origin or same-site for private data.
++h Cross-Origin-Resource-Policy: cross-origin
++h Content-Type: application/json
+= timing-allow-all | Exact load times visible to every site | info
+h timing-allow-origin ^(\*)$
+w request.headers (?im)^cookie: \S
+. Other sites can measure this resource exactly, which can show whether a visitor is signed in.
+! List only the origins that measure your site.
++r Cookie: a=b
++h Timing-Allow-Origin: *
+
+@title Content Security Policy
+@tags csp, headers
+@sev low
+@conf firm
+@once host
+@desc {name}.
+@fix Use a policy with a nonce or hashes: script-src 'nonce-…' 'strict-dynamic'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'. Test it first in report-only mode.
+@report CSP: {{match}}
+= csp-report-only | CSP in report-only mode | low | certain
+h content-security-policy-report-only (.{5,160})
+n response.header.content-security-policy \S
+. The policy only reports; nothing is blocked.
++h Content-Security-Policy-Report-Only: default-src 'self'
+= csp-data-script | CSP allows data: scripts | medium
+f csp-data-script
+. With data: in script-src, injected markup can carry its own script, so the policy doesn't stop XSS.
++h Content-Security-Policy: script-src 'self' data:
+-h Content-Security-Policy: script-src 'self'; img-src data:
+= csp-blob-script | CSP allows blob: scripts
+h content-security-policy (?i)(?:^|;)\s*((?:script-src|script-src-elem)\b[^;]*\sblob:)
+. A script gadget that builds a blob URL can run any code despite the policy.
++h Content-Security-Policy: script-src 'self' blob:
+= csp-bypass-host | CSP allows a host known for bypasses | medium
+h content-security-policy (?i)(?:^|;)\s*(?:script-src|script-src-elem)\b[^;]*\s((?:https?://)?(?:\*\.)?(?:ajax\.googleapis\.com|cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com|raw\.githubusercontent\.com|\*?\.?googleapis\.com|\*\.google\.com|accounts\.google\.com|www\.google\.com|\*\.cloudfront\.net|\*\.amazonaws\.com|\*\.herokuapp\.com|\*\.azurewebsites\.net|\*\.vercel\.app|\*\.netlify\.app|\*\.github\.io|\*\.pages\.dev|\*\.firebaseapp\.com|\*\.appspot\.com|yastatic\.net|cdn\.statically\.io|esm\.sh|code\.angularjs\.org)/?)(?:[\s;]|$)
+. Everyone can put scripts on this host, or it serves old libraries and JSONP endpoints that run any code. The policy then doesn't stop XSS.
+! Replace host lists with a nonce and 'strict-dynamic', or name the exact file.
++h Content-Security-Policy: script-src 'self' https://cdn.jsdelivr.net
+-h Content-Security-Policy: script-src 'self' https://static.shop.example
+= csp-http-source | CSP allows sources without encryption
+h content-security-policy (?i)(?:^|;)\s*((?:script-src|default-src|connect-src|frame-src|style-src)\b[^;]*\shttp://[^\s;]+)
+. Someone on the way can replace what is loaded from this address.
++h Content-Security-Policy: script-src http://static.shop.example
+= csp-ip-source | CSP names an IP address or internal host
+h content-security-policy (?i)[\s/](localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?|(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}(?::\d+)?|[\w.-]+\.(?:local|internal|lan|corp))(?:[\s;:/]|$)
+. The policy shows internal host names or was taken over from development. A program on the visitor's computer can serve scripts from localhost.
++h Content-Security-Policy: connect-src 'self' http://localhost:8080
+= csp-no-form-action | CSP without form-action | info
+f csp-no-form-action
+. An attacker who can inject markup can still add a form that sends typed data or saved passwords to another site. default-src doesn't cover forms.
++ <form action="/login"><input name=u></form>
++h Content-Security-Policy: default-src 'self'
+-  <form action="/login"><input name=u></form>
+-h Content-Security-Policy: default-src 'self'; form-action 'self'
+= csp-unknown-directive | CSP with an unknown directive | low | certain
+f csp-unknown-directive
+. Browsers ignore the directive, so what it should block stays allowed. Usually a typing error.
++h Content-Security-Policy: default-src 'self'; script-scr 'none'
+-h Content-Security-Policy: default-src 'self'; script-src 'none'
+= csp-duplicate-directive | CSP with a repeated directive | low | certain
+f csp-duplicate-directive
+. Only the first one counts; the second is ignored.
++h Content-Security-Policy: script-src *; script-src 'self'
+= csp-unquoted-keyword | CSP keyword without quotes | medium | certain
+f csp-unquoted-keyword
+. Without single quotes the word is read as a host name. The rule doesn't do what its author meant.
++h Content-Security-Policy: script-src self
+-h Content-Security-Policy: script-src 'self'
+= csp-none-with-others | CSP 'none' combined with other sources | low | certain
+f csp-none-with-others
+. 'none' is ignored as soon as another source stands next to it.
++h Content-Security-Policy: object-src 'none' https://a.example
+= csp-short-nonce | CSP nonce too short | medium
+f csp-short-nonce
+. A nonce needs at least 128 random bits (22 Base64 characters). A short or fixed one can be guessed. Reload the page: it has to change each time.
++h Content-Security-Policy: script-src 'nonce-abc123'
+-h Content-Security-Policy: script-src 'nonce-{b24}'
+= csp-deprecated | CSP with deprecated directives | info | certain
+h content-security-policy (?i)(?:^|;)\s*(block-all-mixed-content|plugin-types|referrer|reflected-xss|require-sri-for|prefetch-src|navigate-to)\b
+. Current browsers ignore this directive.
+! Remove it. Use the Referrer-Policy header and upgrade-insecure-requests instead.
++h Content-Security-Policy: default-src 'self'; block-all-mixed-content
+= csp-legacy-header | Old X-Content-Security-Policy header only | low | certain
+w response.headers (?im)^(X-(?:Content-Security-Policy|WebKit-CSP): .{3,120})
+n response.header.content-security-policy \S
+. No current browser reads this header, so the page has no policy.
++h X-Content-Security-Policy: default-src 'self'
+= csp-meta-only | CSP only in a meta tag | info
+h content-type (?i)html
+/ (?i)(<meta[^>]+http-equiv=["']?content-security-policy["' ][^>]*>)
+n response.header.content-security-policy \S
+. In a meta tag, frame-ancestors, report-uri and sandbox don't work, and markup before the tag isn't covered.
+! Send the policy as a header.
++ <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+= csp-style-inline | CSP allows inline styles | info
+h content-security-policy (?i)(?:^|;)\s*((?:style-src|style-src-elem)\b[^;]*'unsafe-inline')
+. Injected styles can read parts of the page, such as tokens in attributes, with CSS selectors.
+! Use a nonce or hashes for styles too.
++h Content-Security-Policy: style-src 'self' 'unsafe-inline'
+
+@title Response headers
+@tags headers
+@sev info
+@conf certain
+@once host
+@desc {name}.
+@fix Set the header once, in the web server or framework, so that it covers every answer.
+@report Header: {{match}}
+= hsts-over-http | HSTS sent without HTTPS
+h strict-transport-security (.+)
+w request.url ^http:
+. Browsers ignore this header on unencrypted connections.
+! Redirect to HTTPS and send HSTS there.
++u http
++h Strict-Transport-Security: max-age=31536000
+= hsts-no-subdomains | HSTS doesn't cover subdomains
+h strict-transport-security (?i)(max-age=[1-9]\d*)
+n response.header.strict-transport-security (?i)includesubdomains
+. A subdomain can still be opened without encryption, where an attacker can set cookies for the whole domain.
+! Add includeSubDomains once every subdomain works with HTTPS.
++h Strict-Transport-Security: max-age=31536000
+-h Strict-Transport-Security: max-age=31536000; includeSubDomains
+= hsts-disabled | HSTS turned off | low
+h strict-transport-security (?i)(max-age\s*=\s*"?0"?)(?:\s*;|\s*$)
+. max-age=0 tells browsers to forget that this site needs HTTPS.
+! Use at least max-age=31536000 unless you are taking HSTS back on purpose.
++h Strict-Transport-Security: max-age=0
+= referrer-policy-missing | No Referrer-Policy | info
+h content-type (?i)(text/html)
+n response.header.referrer-policy \S
+n response.body (?i)<meta[^>]+name=["']?referrer
+% The page has no Referrer-Policy.
+. Browsers then use their own default. Current ones send only the origin to other sites, older ones the full address with its parameters.
+! Send Referrer-Policy: strict-origin-when-cross-origin, or no-referrer.
++ <p>x</p>
+= referrer-policy-unsafe | Referrer-Policy sends full addresses to other sites | low
+h referrer-policy (?i)(unsafe-url|no-referrer-when-downgrade)
+. Other sites receive the full URL of this page, including IDs and tokens in it.
+! Use strict-origin-when-cross-origin or no-referrer.
++h Referrer-Policy: unsafe-url
+= permissions-policy-missing | No Permissions-Policy | info
+h content-type (?i)(text/html)
+n response.header.permissions-policy \S
+n response.header.feature-policy \S
+% The page has no Permissions-Policy.
+. Embedded third-party content can ask the visitor for camera, microphone or location in your name.
+! Turn off what the site doesn't use: Permissions-Policy: camera=(), microphone=(), geolocation=().
++ <p>x</p>
+= permissions-policy-wide | Permissions-Policy open to every site | low
+h permissions-policy (?i)\b((?:camera|microphone|geolocation|payment|usb|display-capture|clipboard-read|serial|hid|bluetooth)=\*)
+. Every embedded site may ask for this feature in your name.
+! List the origins that need it, or use =().
++h Permissions-Policy: camera=*
+= feature-policy-old | Old Feature-Policy header | info
+h feature-policy (.{3,120})
+n response.header.permissions-policy \S
+. The header was replaced by Permissions-Policy, with another syntax. Current browsers ignore the old one.
+! Send Permissions-Policy.
++h Feature-Policy: camera 'none'
+= coop-missing | No Cross-Origin-Opener-Policy on a page with a login | info
+h content-type (?i)text/html
+/ (?i)(<input[^>]+type=["']?password)
+n response.header.cross-origin-opener-policy \S
+% The login page has no Cross-Origin-Opener-Policy.
+. A page that opens this one in a new window keeps a reference to it. It can send it elsewhere, for example to a fake login.
+! Send Cross-Origin-Opener-Policy: same-origin (or same-origin-allow-popups if you use login pop-ups).
++ <input type="password" name="p">
+= xss-protection-on | X-XSS-Protection turned on | info
+h x-xss-protection ^\s*(1.*)$
+. The old browser filter is gone from current browsers. In old ones it could be used to switch off parts of a page.
+! Send X-XSS-Protection: 0 or leave it out, and use a CSP.
++h X-XSS-Protection: 1; mode=block
+= xfo-invalid | X-Frame-Options with an invalid value | low
+h x-frame-options (?i)^\s*(allow-?from.*|allow-?all.*|.*,.*|none|self|same-?site|\*)\s*$
+. Browsers ignore this value, so every site can put the page in a frame (clickjacking).
+! Use DENY or SAMEORIGIN, and frame-ancestors in the CSP for a list of sites.
++h X-Frame-Options: ALLOW-FROM https://a.example
+-h X-Frame-Options: SAMEORIGIN
+= xcto-invalid | X-Content-Type-Options with an invalid value | low
+h x-content-type-options (?i)^\s*(.*)$
+n response.header.x-content-type-options (?i)^\s*nosniff\s*$
+. The only valid value is nosniff. Browsers ignore this one and may guess the type of a file.
+! Send X-Content-Type-Options: nosniff.
++h X-Content-Type-Options: sniff
+= duplicate-header | Security header sent twice with different values | low
+f duplicate-header
+. Browsers handle this differently: some take the first value, some none.
+! Find the second place that sets it (often a proxy and the application) and remove one.
++h X-Frame-Options: DENY
++h X-Frame-Options: SAMEORIGIN
+= document-domain-policy | Origin isolation turned off | info
+h origin-agent-cluster ^(\?0)$
+. The page asks to share a process with its subdomains, which old document.domain code needs and which weakens isolation.
+! Stop using document.domain and send Origin-Agent-Cluster: ?1.
++h Origin-Agent-Cluster: ?0
+= key-pinning | Public key pinning header | info
+w response.headers (?im)^(Public-Key-Pins(?:-Report-Only)?: .{5,120}|Expect-CT: .{3,120})
+. The header is no longer supported by browsers. While it was, a wrong pin could lock visitors out.
+! Remove it, and use CAA records and certificate transparency monitoring.
++h Public-Key-Pins: pin-sha256="x"; max-age=5184000
+= p3p-header | Obsolete privacy or browser mode header | info
+w response.headers (?im)^(P3P: .{3,100}|X-UA-Compatible: .{3,60}|X-Download-Options: .{3,40})
+. The header only concerned Internet Explorer.
+! Remove the header; no current browser reads it.
++h X-UA-Compatible: IE=edge
+
+# ---- what headers give away
+@tags headers, info-disclosure
+@sev low
+@fix Remove the header in the web server or proxy before the answer leaves your network.
+= header-internal-ip | Internal address in a response header
+w response.headers (?im)^(?:x-[\w-]+|via|location|server|forwarded|content-location|warning|www-authenticate): .*?\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b
+. A header shows an address of the internal network.
++h X-Backend: 10.2.0.14:8080
+= header-backend-name | Internal server name in a header | info
+w response.headers (?im)^((?:x-(?:backend|server|served-by|upstream|host|node|instance|pod|container|machine|hostname|web|app-server|real-server|forwarded-server|backend-server|server-name|varnish-backend)(?:-(?:name|id|server|host))?): (?:[abd-zABD-Z]|c[b-z])[\w.:-]*\d[\w.:-]*)
+. A header names the server or container that answered.
++h X-Backend-Server: web-prod-03
+= header-debug | Debug or profiler header | medium
+w response.headers (?im)^((?:x-debug[\w-]*|x-debug-token-link|x-clockwork-id|x-chromelogger-data|x-chromephp-data|x-symfony-cache|x-wf-\d[\w-]*|phpdebugbar-id|x-laravel-[\w-]+): .{1,160})
+. A debugging tool is active: its header carries log data or links to a profiler.
+! Turn the tool off in production.
++h X-Debug-Token-Link: https://shop.example/_profiler/abc123
+= header-sourcemap | Source map named in a header
+w response.headers (?im)^((?:x-)?sourcemap: \S+)
+. The source map gives back the original source code of the script, with comments and file names.
+! Don't publish source maps, or keep them behind a login.
++h SourceMap: /js/app.js.map
+= header-powered-cms | CMS or framework named in a header | info
+w response.headers (?im)^((?:x-generator|x-drupal-cache|x-pingback|x-shopify-stage|x-magento-[\w-]+|x-aspnetmvc-version|x-mod-pagespeed|x-page-speed|x-litespeed-cache|x-redirect-by|x-varnish|x-jenkins|x-gitlab-meta|x-nextjs-cache|x-owa-version|microsoftsharepointteamservices|x-confluence-request-time|x-arequestid): .{1,120})
+. The header names the product behind the site, sometimes with its version.
++h X-Redirect-By: WordPress
+= header-dav | WebDAV or SharePoint headers | low
+w response.headers (?im)^((?:dav|ms-author-via|x-msdavext|sprequestguid|docspace): .{1,120})
+. The server offers WebDAV. Check whether it accepts PUT, MOVE and PROPFIND.
+! Turn WebDAV off if nobody uses it.
++h DAV: 1,2
+= header-user-data | Personal data or user ID in a header
+w response.headers (?im)^(x-(?:user|username|user-?email|userid|user-id|account|account-id|customer|customer-id|member|role|roles|tenant)(?:-\w+)?: \S.{0,120})
+. The answer names the signed-in user in a header. Proxies and caches log it, and a shared cache can hand it to others.
++h X-User-Email: ana@shop.example
+= header-token | Token in a response header | medium
+w response.headers (?im)^((?:authorization|x-auth-token|x-access-token|x-amzn-remapped-authorization|x-session-token|x-jwt|refresh-token|access-token|x-api-key): \S{16,})
+. A login token is sent in a header. Check that the answer isn't cached and that CORS doesn't expose the header.
+! Send tokens in an HttpOnly cookie, or in the body of an answer with Cache-Control: no-store.
++h X-Auth-Token: {a32}
+= header-timing | Server-Timing with internal details | info
+h server-timing (?i)(?:^|,\s*)((?:db|sql|query|redis|auth|view|total|app)\b.*)
+. The header shows how long database and login steps take. That makes timing attacks such as finding existing user names easy.
+! Send it only to your own developers.
++h Server-Timing: db;dur=53, app;dur=47.2
+= header-cache-key | Cache key or cache debug header | info
+w response.headers (?im)^((?:x-cache-key|x-cache-debug|x-akamai-[\w-]+|x-check-cacheable|x-true-cache-key|x-fastly-(?:cache-key|debug)[\w-]*|surrogate-key|cache-tag|x-cache-tags|x-varnish-hash): .{1,160})
+. The header shows how the cache builds its key: useful for finding input that isn't part of it (cache poisoning).
++h X-Cache-Key: /L/123/456/1h/shop.example/
+= header-ratelimit-off | Unlimited rate limit in a header | low
+w response.headers (?im)^((?:x-)?rate-?limit-(?:limit|remaining): (?:-1|0|unlimited|\d{6,}))\s*$
+w request.path (?i)login|auth|token|password|otp|reset|verify
+. The header says that this login function has practically no limit on attempts.
+! Limit attempts per account and per address.
++q POST /login
++h X-RateLimit-Limit: 1000000
+= header-smtp-injection | Unusual line in response headers | medium | tentative
+w response.headers (?im)^([^\s:]*[<>"'(){}\[\]][^\s:]*: .{0,120})
+. A header name has characters that don't belong there. Often a request value was copied into a header with a line break (response splitting).
+! Remove CR and LF from everything that goes into a header.
++h X<b>: 1
+= header-reflected | Request parameter copied into a header | low | tentative
+f reflect-header
+. A request parameter comes back in a header. Try an encoded line break (%0d%0a): if it splits the header, an attacker can add headers and content.
+! Remove CR and LF from everything that goes into a header.
++q GET /?ref=abc-9917-x
++h X-Campaign: abc-9917-x
+= header-basic-realm | Basic authentication in use | info
+h www-authenticate (?i)(basic\b.*)
+. The browser sends user name and password with every request, there is no logout, and no limit on attempts.
+! Use a login with sessions, or at least HTTPS and a limit on attempts.
++s 401
++h WWW-Authenticate: Basic realm="Intranet"
+= header-ntlm | NTLM or Negotiate authentication offered | low
+h www-authenticate (?i)^(ntlm|negotiate)
+. The server offers Windows login over HTTP. It can be used for password spraying and NTLM relay, and shows the internal domain name.
+! Don't offer NTLM to the internet. Inside, require Extended Protection (channel binding).
++s 401
++h WWW-Authenticate: NTLM
+= header-ntlm-names | Internal names in the NTLM challenge | medium | certain
+h www-authenticate (?i)(?:ntlm|negotiate) (TlRMTVNTUAAC[A-Za-z0-9+/=]{40,})
+v ntlm
+. The challenge contains the server's computer name and the Active Directory domain.
+! Don't offer NTLM to the internet.
++s 401
++h WWW-Authenticate: NTLM TlRMTVNTUAACAAAABAAEADgAAAAFgomiESIzRFVmd4gAAAAAAAAAABIAEgA8AAAABgGxHQAAAA9BAEMAAgAEAEEAQwABAAYAVwBFAEIAAAAAAA==
+
+@title Caching and transport
+@tags cache, headers
+@sev low
+@conf firm
+@once host
+@desc {name}.
+@fix Send Cache-Control: no-store with every answer that depends on the signed-in user.
+@report Seen: {{match}}
+= cache-login-page | Page with a password field can be cached
+h content-type (?i)html
+/ (?i)(<input[^>]+type=["']?password[^>]*>)
+n response.header.cache-control (?i)no-store|no-cache|private
+. The browser or a proxy may keep the login form with its hidden token. After signing out, the Back button can show it filled in.
++ <input type="password" name="p">
+= cache-token-response | Token response can be cached | medium
+h content-type (?i)json
+/ "(access_token|refresh_token|id_token|session_token)"\s*:\s*"[^"]{8,}"
+n response.header.cache-control (?i)no-store
+. RFC 6749 asks for Cache-Control: no-store on token answers. Without it, tokens stay in the browser's cache on disk.
++ {"access_token":"abcdefghijk"}
++h Content-Type: application/json
+-  {"access_token":"abcdefghijk"}
+-h Content-Type: application/json
+-h Cache-Control: no-store
+= cache-hit-private | Personal answer came from a shared cache | high | tentative
+w response.headers (?im)^((?:x-cache|cf-cache-status|x-cache-status|x-varnish-cache|x-proxy-cache|x-vercel-cache): (?:TCP_)?HIT\b.*)
+w request.headers (?im)^(?:cookie: .*(?:sess|sid|auth|token|jwt)|authorization: \S)
+h content-type (?i)html|json
+/ (?i)(log ?out|sign ?out|my account|"email"\s*:)
+. The answer looks personal, the request had a session, and the cache served it. Other visitors may get this page. Open the address without cookies to check.
+! Never cache answers for signed-in users in a shared cache, or make the session part of the key.
++ <a href="/logout">Log out</a>
++r Cookie: sessionid=abcdef
++h X-Cache: HIT from edge
+= cache-vary-missing | Cached answer without Vary for encoding or language | info
+w response.headers (?im)^((?:x-cache|cf-cache-status): (?:TCP_)?HIT\b.*)
+w response.headers (?im)^content-(?:encoding|language): \S
+n response.header.vary \S
+. The cache may hand a compressed or translated page to a client that didn't ask for it.
+! Send Vary: Accept-Encoding (and Accept-Language where it matters).
++h X-Cache: HIT
++h Content-Encoding: gzip
+= cache-post | Answer to a POST marked as cacheable
+w request.method ^(POST|PUT|PATCH)$
+h cache-control (?i)(public[^\n]*|max-age=[1-9]\d{2,}[^\n]*)
+n response.header.cache-control (?i)no-store|private
+. The answer to a writing request may be stored and shown again.
++q POST /order
++h Cache-Control: public, max-age=3600
+= long-redirect | Redirect with a full page behind it | medium | tentative
+f long-redirect
+. The answer redirects, but the protected page is in the body. The browser never shows it; Repeater does. The code often continues after the redirect (execution after redirect).
+! Stop processing right after sending the redirect (exit / return).
++s 302
++h Location: /login
++ <form action=/admin/save><input name=x> {a1600}
+= content-type-missing | Response without a content type | low | certain
+n response.header.content-type \S
+w response.length ^([1-9]\d+)$
+% {{match}} characters without a Content-Type header.
+. The browser has to guess what this is. Uploaded or user-written text can then be shown as HTML, with scripts.
+! Send the right Content-Type and X-Content-Type-Options: nosniff.
++h Content-Type: -
++ some text here
+= content-type-mismatch | HTML page sent with another content type
+f type-mismatch
+. An HTML page is declared as something else: an error page behind an API, or a file whose type depends on who asks.
+! Send HTML as text/html and errors of an API as JSON with a matching status.
++ <!doctype html><html><body>x</body></html>
++h Content-Type: application/json
+= redirect-to-http | Redirect from HTTPS to HTTP | medium | certain
+w request.url ^https:
+w response.status ^3
+h location (?i)^(http://[^\s]+)
+. The visitor is sent from an encrypted to an unencrypted page. Someone on the way can read and change what follows.
+! Redirect to https:// addresses only.
++s 302
++h Location: http://shop.example/home
+= redirect-internal | Redirect to an internal address | low | certain
+h location (?i)^(https?://(?:localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|[\w-]+(?::\d+)?/|[\w.-]+\.(?:local|internal|lan|corp))[^\s]*)
+. The redirect shows an internal host name or address.
+! Configure the public host name in the application or the proxy.
++s 302
++h Location: http://10.0.0.5:8080/app/
+= http-10-legacy | Obsolete Pragma or Expires as only cache protection | info
+h pragma (?i)(no-cache)
+n response.header.cache-control \S
+. Pragma in an answer has no defined meaning. Without Cache-Control the page may be stored.
+! Send Cache-Control: no-store.
++h Pragma: no-cache
+= download-unsafe-type | User file shown instead of downloaded | medium | tentative
+w request.path (?i)/(?:uploads?|files?|attachments?|media|user-?content|documents?)/[^?]*\.(?:html?|svg|xml|xhtml)$
+h content-type (?i)(text/html|image/svg|text/xml|application/xhtml)
+n response.header.content-disposition (?i)attachment
+n response.header.content-security-policy (?i)sandbox
+. A file from an upload folder opens in the page's own origin. If visitors can upload it, it can run scripts as your site (stored XSS).
+! Serve uploads from another domain, or with Content-Disposition: attachment and CSP: sandbox.
++ <svg xmlns="http://www.w3.org/2000/svg"/>
++q GET /uploads/a.svg
++h Content-Type: image/svg+xml

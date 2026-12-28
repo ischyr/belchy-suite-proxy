@@ -330,8 +330,9 @@ export class VTable {
       for (const c of cols) {
         const extra = typeof c.cls === 'function' ? c.cls(r) : c.cls || '';
         const content = c.html ? c.html(r) : esc(c.get ? c.get(r) : r[c.key] ?? '');
+        const pv = (c.key === 'value' && c.label === 'Value') || c.key === 'samples' ? ' pv-v' : ''; // blurred by the privacy screen
         const tip = c.title ? ` title="${esc(c.title(r) ?? '')}"` : '';
-        html += `<div class="vt-cell ${c.align === 'right' ? 'right' : ''} ${extra}" style="width:${this.w(c)}px"${tip}>${content}</div>`;
+        html += `<div class="vt-cell ${c.align === 'right' ? 'right' : ''} ${extra}${pv}" style="width:${this.w(c)}px"${tip}>${content}</div>`;
       }
       html += '</div>';
     }

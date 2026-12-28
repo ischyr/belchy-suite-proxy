@@ -16,7 +16,7 @@ const ICON = {
   soap: 'envelope', soaptest: 'envelope', upload: 'upload', params: 'braces', cors: 'globe', redirect: 'external', headers: 'shield', repeater: 'repeater',
 };
 /** What `found` counts: [one, many]. */
-const FOUND = { scan: ['issue', 'issues'], nuclei: ['match', 'matches'], cve: ['component', 'components'], urlx: ['URL', 'URLs'], estate: ['service', 'services'], params: ['input', 'inputs'], cors: ['issue', 'issues'] };
+const FOUND = { scan: ['finding', 'findings'], nuclei: ['match', 'matches'], cve: ['component', 'components'], urlx: ['URL', 'URLs'], estate: ['service', 'services'], params: ['input', 'inputs'], cors: ['issue', 'issues'] };
 const STATE = { running: 'Running', paused: 'Paused', stopping: 'Stopping…', done: 'Finished', stopped: 'Stopped', error: 'Failed' };
 
 let remote = [];

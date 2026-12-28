@@ -41,6 +41,8 @@ const SHORTCUTS = [
   ['Start attack (Intruder)', 'Ctrl+Enter'],
   ['Switch tool (dock order)', 'Alt+1 … Alt+9, Alt+0'],
   ['Running jobs', 'Alt+J'],
+  ['Two pages side by side / go to the other one', 'Ctrl+\\ / F6'],
+  ['Privacy screen: blur addresses, names, cookies, tokens', 'F8'],
   ['Search the settings (this page)', 'Ctrl+F'],
   ['Next / previous search match', 'Enter / Shift+Enter'],
 ];

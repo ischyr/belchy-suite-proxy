@@ -1,0 +1,681 @@
+# Files, consoles and service endpoints that should not be reachable, recognised by what they contain.
+@title Exposed files and consoles
+@tags exposed, info-disclosure
+@sev medium
+@conf firm
+@w response.status ^20
+@desc The {name} can be downloaded. It was not made for visitors and describes how the application is built or run.
+@fix Remove the file from the web root (or block it in the web server), deploy only the files the site needs, and change every password or key it contained.
+@report Seen: {{match}}
+
+# ---- source control and build
+= file-git-index | Git index file | high | certain
+/ \A(DIRC\x00\x00\x00[\x02-\x04])
+. The Git index lists every file of the repository. With the .git folder reachable, the complete source code and its history can be rebuilt.
++ DIRC{nul}{nul}{nul}{x02}{nul}{nul}{nul}{x05}
+= file-git-log | Git log file | high | certain
+/ (?m)^[0-9a-f]{40} [0-9a-f]{40} ([^<\n]{1,80} <[^>\n]{1,80}>) \d{10} [+-]\d{4}
+. The Git log shows commit IDs and the names and e-mail addresses of developers. With the .git folder reachable, the source code can be rebuilt.
++ 0000000000000000000000000000000000000000 {h40} Ana Pop <ana@shop.example> 1700000000 +0200	clone: from x
+= file-git-packed | Git refs or packed objects list | high | certain
+/ (\A# pack-refs with: [^\n]{0,60}|\Aref: refs/heads/[\w./-]+)
+. The .git folder can be read, so the complete source code and its history can be rebuilt.
++ # pack-refs with: peeled fully-peeled sorted
+= file-gitignore | .gitignore file | info
+w request.path (?i)/\.(?:git|docker|npm|eslint)ignore$
+n response.header.content-type html
+/ (?m)^([\w*./!-]{2,80})\s*$
+. An ignore file lists names of local files and folders, for example configuration and backups worth trying.
++ node_modules/
++ .env.local
++q GET /.gitignore
++h Content-Type: text/plain
+= file-gitlab-ci | GitLab CI configuration
+n response.header.content-type html
+/ (?m)^(stages:\s*\n\s*- \w+)
+. The pipeline file shows how the application is built, the servers it goes to and the names of its secrets.
++ stages:
++   - build
++h Content-Type: text/plain
+= file-ci-workflow | CI workflow file
+n response.header.content-type html
+/ (?m)^(?:on|jobs|pipeline|version):[^\n]*\n[\s\S]{0,2000}?(runs-on: [\w-]+|\$\{\{ ?secrets\.\w+ ?\}\}|- checkout\b|image: [\w./:-]+\s+script:)
+. The workflow file shows how the application is built, the servers it goes to and the names of its secrets.
++ on: push
++ jobs:
++   build:
++     runs-on: ubuntu-latest
++h Content-Type: text/yaml
+= file-hg-cvs | Mercurial, CVS or Bazaar files | high
+w request.path (?i)/(?:\.hg/|CVS/|\.bzr/)
+/ (revlogv1|dotencode|fncache|generaldelta|\A/[^/\n]{1,80}/\d+\.\d+/[^\n]{0,80}|\A:(?:pserver|ext):[^\n]{4,100}|Bazaar[ -][^\n]{4,60}format)
+. A version control folder can be read, so the source code can be rebuilt.
++ revlogv1
++ store
++q GET /.hg/requires
+= file-package-json | Node.js package.json | low
+/ "(?:dependencies|devDependencies)"\s*:\s*\{\s*("[@\w./-]+"\s*:\s*"[\^~><=]*\d[\w.-]*")
+w request.path (?i)/package\.json$
+. The file lists the packages and versions the application uses, so known vulnerabilities can be looked up.
++ {"name":"shop","dependencies":{"express":"^4.17.1"}}
++q GET /package.json
+= file-npm-lock | Npm, Yarn or pnpm lock file | low
+w request.path (?i)/(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|npm-shrinkwrap\.json)$
+/ ("lockfileVersion"\s*:\s*\d|# yarn lockfile v\d|lockfileVersion: )
+. The file lists every package with its exact version, so known vulnerabilities can be looked up. Private package names can be registered by an attacker (dependency confusion).
++ # yarn lockfile v1
++q GET /yarn.lock
+= file-composer | PHP Composer file | low
+w request.path (?i)/composer\.(?:json|lock)$|/vendor/composer/installed\.json$
+/ ("(?:require|packages|require-dev|content-hash)"\s*:\s*[\[{"])
+. The file lists the PHP packages and versions the application uses, so known vulnerabilities can be looked up.
++ {"require":{"laravel/framework":"^8.0"}}
++q GET /composer.json
+= file-python-requirements | Python requirements file | low
+w request.path (?i)/(?:requirements[\w.-]*\.txt|Pipfile(?:\.lock)?|poetry\.lock|pyproject\.toml)$
+/ (?m)^([A-Za-z][\w.-]+(?:\[\w+\])?==[\d.]+|\[\[package\]\]|\[packages\]|\[tool\.\w+\]|\s*"_meta")
+. The file lists the Python packages and versions the application uses, so known vulnerabilities can be looked up.
++ Django==3.2.1
++q GET /requirements.txt
++h Content-Type: text/plain
+= file-gemfile | Ruby Gemfile | low
+w request.path (?i)/Gemfile(?:\.lock)?$
+/ (GEM\s+remote: https?://\S+|source ["']https?://rubygems\.org["'])
+. The file lists the Ruby gems and versions the application uses, so known vulnerabilities can be looked up.
++ GEM
++   remote: https://rubygems.org/
++q GET /Gemfile.lock
+= file-java-build | Maven or Gradle build file | low
+/ (<project [^>]*xmlns="http://maven\.apache\.org/POM/|implementation ["'][\w.:-]+:\d[\w.]*["']|apply plugin: ["']\w)
+. The file lists the Java libraries and versions the application uses, and often internal repositories.
++ <project xmlns="http://maven.apache.org/POM/4.0.0">
++h Content-Type: text/xml
+= file-go-mod | Go module file | low
+w request.path (?i)/go\.(?:mod|sum)$
+/ (?m)^(module \S+|\S+ v\d[\w.-]+(?:/go\.mod)? h1:\S+)
+. The file lists the Go modules and versions the application uses, and often the internal repository address.
++ module git.shop.example/api
++q GET /go.mod
+= file-dockerfile | Dockerfile
+/ (?m)^(FROM [\w./:@-]+(?: AS \w+)?)\s*\n[\s\S]{0,3000}?^(?:RUN|COPY|ENV|WORKDIR|CMD|ENTRYPOINT|EXPOSE|ADD|LABEL|ARG) 
+n response.header.content-type html
+. The Dockerfile shows the base image, installed packages, folders and sometimes build secrets.
++ FROM node:14
++ WORKDIR /app
++h Content-Type: text/plain
+= file-docker-compose | Docker Compose file | high
+n response.header.content-type html
+/ (?m)^(services:\s*\n(?:\s*#[^\n]*\n)*\s+[\w-]+:\s*\n)[\s\S]{0,3000}?\b(?:image|build|ports|environment|volumes):
+. The Compose file shows all services with ports, folders and environment variables, usually with the database password.
++ services:
++   db:
++     image: mysql:5.7
++h Content-Type: text/yaml
+= file-jenkinsfile | Jenkinsfile
+n response.header.content-type html
+/ (pipeline \{\s*(?:\r?\n)?\s*agent\b[^\n]{0,60})
+. The build script shows how the application is built, the servers it goes to and the names of its credentials.
++ pipeline { agent any
++h Content-Type: text/plain
+= file-terraform-state | Terraform state file | critical | certain
+/ ("terraform_version"\s*:\s*"[\d.]+")[\s\S]{0,400}?"(?:lineage|serial|resources)"
+. The state file describes the whole infrastructure and contains passwords and keys in plain text.
+! Remove the file, change every secret in it, and keep state in a protected backend.
++ {"version":4,"terraform_version":"1.5.0","serial":12,"resources":[]}
+= file-terraform-vars | Terraform configuration
+n response.header.content-type html
+/ (?m)^((?:resource|provider|variable|module|data) "[\w-]+"(?: "[\w-]+")? \{)
+. The files describe the infrastructure: networks, machines, roles, and sometimes credentials.
++ provider "aws" {
++h Content-Type: text/plain
+= file-ansible | Ansible playbook, inventory or vault | high
+n response.header.content-type html
+/ (\$ANSIBLE_VAULT;[\d.]+;AES256|ansible_(?:ssh_|become_)?pass(?:word)?\s*[=:]\s*\S+|ansible_(?:ssh_)?host\s*[=:]\s*\S+)
+. The files describe servers and how to sign in to them. A vault file can be guessed offline.
++ web1 ansible_host=10.0.0.5
++h Content-Type: text/plain
+= file-kubernetes | Kubernetes manifest | medium
+n response.header.content-type html
+/ (?m)^(kind: (?:Secret|Deployment|ConfigMap|Pod|Service|Ingress|StatefulSet|ClusterRoleBinding|ServiceAccount))\s*$
+w response.body (?m)^apiVersion:
+. The manifest shows how the application runs in the cluster. A Secret holds its values only base64-encoded.
++ apiVersion: v1
++ kind: Secret
++h Content-Type: text/yaml
+
+# ---- configuration
+@sev high
+= file-env | Environment file (.env) | critical
+n response.header.content-type html|javascript
+/ (?m)^((?:DB|DATABASE|APP|AWS|MAIL|REDIS|SECRET|STRIPE|API|JWT|MYSQL|POSTGRES)_[A-Z0-9_]+=[^\n]{1,100})\r?\n(?:[^\n]*\n){0,40}?[A-Z][A-Z0-9_]+=
+. The environment file holds the application's settings, normally with database, mail and cloud passwords.
++ APP_ENV=production
++ DB_HOST=10.0.0.5
++h Content-Type: text/plain
+= file-webconfig | ASP.NET web.config | high
+/ (<configuration>\s*(?:<!--[\s\S]{0,400}?-->\s*)?<(?:configSections|connectionStrings|appSettings|system\.web|system\.webServer|location|runtime)\b)
+. web.config holds connection strings, keys and security settings of the application.
++ <configuration><appSettings><add key="x" value="y"/>
++h Content-Type: text/xml
+= file-appsettings | ASP.NET Core appsettings.json | high
+w request.path (?i)appsettings[\w.]*\.json$
+/ ("(?:ConnectionStrings|Logging|AllowedHosts|Jwt|AzureAd)"\s*:)
+. appsettings.json holds connection strings and keys. In a Blazor WebAssembly application it is public on purpose: then it must hold no secrets.
++ {"Logging":{},"ConnectionStrings":{"Default":"x"}}
++q GET /appsettings.json
+= file-spring-properties | Spring application properties | high
+n response.header.content-type html
+/ (?m)^\s*((?:spring\.(?:datasource|application|profiles|jpa|redis|security)[\w.-]*|server\.port|management\.endpoints[\w.-]*)\s*[=:]\s*\S+)
+. The properties hold the database address and password and show which management endpoints are on.
++ spring.datasource.url=jdbc:x
++h Content-Type: text/plain
+= file-wp-config | WordPress configuration file | critical
+/ (define\(\s*['"](?:DB_NAME|DB_USER|DB_HOST|table_prefix)['"]\s*,\s*['"][^'"]{0,80}['"])
+. wp-config.php is readable (often as a backup such as .bak, .txt or ~): it holds the database password and the keys that sign logins.
++ define( 'DB_NAME', 'wordpress' );
+= file-php-config | PHP configuration source | high
+n response.header.content-type javascript
+/ (?s)<\?php.{0,3000}?(\$(?:db|config|conf|database|settings|dbconfig)\w*(?:\[["']\w+["']\])*\s*=\s*[^;\n]{2,100};)
+. A PHP configuration file is sent as text instead of being run.
++ <?php
++ $db_host = 'localhost';
++h Content-Type: text/plain
+= file-htaccess | Apache .htaccess file | medium
+w request.path (?i)/\.?htaccess
+/ (?im)^\s*((?:RewriteEngine|RewriteRule|AuthUserFile|Require|Options|Order|Deny from|php_value|<Files)\b[^\n]{0,100})
+. The file shows rewrite rules, protected folders and where the password file is.
++ RewriteEngine On
++q GET /.htaccess
++h Content-Type: text/plain
+= file-npmrc | Npm, pip or Composer login file | critical
+n response.header.content-type html
+/ (//[\w.-]+(?:/[\w./-]*)?:_(?:authToken|password|auth)=[^\s]{6,}|(?s:\[pypi\].{0,200}?password\s*[:=]\s*\S+))
+. The file holds the login for a package registry. With it an attacker can publish packages or read private ones.
++ //registry.npmjs.org/:_authToken=abcdefghijk
++h Content-Type: text/plain
+= file-netrc | .netrc file | critical
+/ (?m)^\s*(machine \S+\s+login \S+\s+password \S+)
+. The file holds host, user name and password for command-line tools.
++ machine git.shop.example login deploy password x9
++h Content-Type: text/plain
+= file-aws-credentials | AWS credentials file | critical
+/ (?m)^\[[\w .-]+\]\s*\n(?:\s*#[^\n]*\n)*\s*(aws_access_key_id\s*=\s*\w+)
+. The file holds the AWS login of the account that runs the site.
++ [default]
++ aws_access_key_id = X{a10}
++h Content-Type: text/plain
+= file-sftp-config | Editor or FTP client configuration with login | critical
+/ ("(?:host|remotePath|remote_path)"\s*:\s*"[^"]{2,120}"[\s\S]{0,400}?"(?:password|passphrase|privateKeyPath|ssh_key_file)"\s*:\s*"[^"]{1,120}"|<FileZilla3\b|\[Sessions\\[^\]]{1,80}\]|"protocol"\s*:\s*"s?ftp")
+. The file was saved by an editor or FTP client and holds the login to the web server.
++ {"host":"shop.example","protocol":"sftp","username":"deploy","password":"x9"}
+= file-ide-project | IDE project files | low
+/ (<project version="4">|<component name="[\w.]+">|"folders"\s*:\s*\[\s*\{\s*"path"|<buildSpec>)
+. The project files show file names, local folders and database connections of a developer.
++ <?xml version="1.0"?><project version="4">
+= file-ssh-config | SSH client files | high
+w request.path (?i)/\.ssh/|known_hosts|authorized_keys
+/ (?m)^(Host \S+|\S+ (?:ssh-rsa|ssh-ed25519|ecdsa-sha2-\S+) AAAA\S{10}|(?:ssh-rsa|ssh-ed25519) AAAA\S{10})
+. The files show the servers this account signs in to.
++ Host prod
++q GET /.ssh/config
+= file-shell-history | Shell or database history | high
+w request.path (?i)/\.(?:bash|zsh|sh|mysql|psql|python|node_repl|rediscli)_?history|/\.(?:bashrc|profile|bash_profile|zshrc)$
+n response.header.content-type html
+/ (?m)^(:? ?[^\n<]{2,160})$
+. The history shows commands typed on the server, often with passwords.
++ mysql -u root -pHq9
++q GET /.bash_history
++h Content-Type: text/plain
+= file-server-config | Web server configuration | medium
+n response.header.content-type html
+/ (?m)^\s*(server \{\s*$|<VirtualHost [^>]+>|proxy_pass https?://[^;\s]+;|fastcgi_pass \S+;|upstream \w+ \{)
+. The configuration shows internal servers, folders and access rules.
++ server {
++   listen 80;
++h Content-Type: text/plain
+= file-php-ini | Php.ini or my.cnf | medium
+w request.path (?i)/(?:php\.ini|\.user\.ini|my\.cnf|\.my\.cnf)
+/ (?m)^\s*((?:disable_functions|display_errors|allow_url_\w+|open_basedir|\[mysqld?\]|\[client\]|session\.save_path)[^\n]{0,100})
+. The configuration shows which protections are off, and sometimes a password.
++ display_errors = On
++q GET /php.ini
+= file-rails-config | Rails or Django settings file | high
+n response.header.content-type html
+/ (?m)^((?:production|default): (?:&\w+)?\s*\n\s+(?:adapter|<<|secret_key_base|url): ?[^\n]{0,80}|INSTALLED_APPS\s*=\s*\[|DATABASES\s*=\s*\{)
+. The file holds the application's database login and secret key.
++ DATABASES = {
++h Content-Type: text/plain
+
+# ---- data
+= file-sql-dump | Database dump | critical | certain
+/ (-- MySQL dump [\d.]+|-- PostgreSQL database dump|-- phpMyAdmin SQL Dump|-- MariaDB dump [\d.]+|PRAGMA foreign_keys=OFF;\s*BEGIN TRANSACTION|-- Adminer [\d.]+|/\*!40101 SET )
+. A complete copy of a database can be downloaded: user accounts, password hashes and everything else in it.
++ -- MySQL dump 10.13  Distrib 8.0.32
+= file-sqlite | SQLite database | critical | certain
+/ \A(SQLite format 3)\x00
+. A database file can be downloaded with everything in it.
++ SQLite format 3{nul}
++h Content-Type: application/octet-stream
+= file-heapdump | Java heap dump | critical | certain
+/ \A(JAVA PROFILE 1\.0\.\d)
+. A heap dump is a copy of the application's memory: passwords, session tokens, keys and customer data in plain text.
++ JAVA PROFILE 1.0.2{nul}
++h Content-Type: application/octet-stream
+= file-csv-users | Table with user data | medium | tentative
+h content-type (?i)csv|text/plain|excel
+/ (?i)\A"?((?:[\w ]+"?[,;]"?){0,8}(?:e-?mail|password|phone|iban|ssn|first_?name)"?[,;][^\n]{2,200})
+. A table with personal data is downloaded without a check on who asks. Open the address without signing in to confirm.
+! Serve exports only through the application, after checking the user's rights, and delete them when they have been fetched.
++ id,email,password,phone
++h Content-Type: text/csv
+= file-access-log | Web server access log
+/ (?m)^(\d{1,3}(?:\.\d{1,3}){3} \S+ \S+ \[\d\d/\w{3}/\d{4}:[^\]]+\] "(?:GET|POST|HEAD|PUT|OPTIONS) [^"]{1,160}")
+. The log shows addresses of visitors and every URL they opened, including tokens and hidden pages.
++ 203.0.113.7 - - [10/Jan/2024:10:00:00 +0000] "GET /admin?token=x HTTP/1.1" 200 12
++h Content-Type: text/plain
+= file-error-log | Web server or PHP error log
+/ (?m)^(\[\w{3} \w{3} \d\d [\d:.]+ \d{4}\] \[[\w:]+\] [^\n]{4,160}|\[\d\d-\w{3}-\d{4} [\d:]+ [\w/]+\] PHP \w+[^\n]{4,160}|\d{4}/\d\d/\d\d [\d:]+ \[(?:error|warn|crit)\] \d+#\d+: [^\n]{4,160})
+. The log shows folders, failing code and addresses of visitors.
++ [10-Jan-2024 10:00:00 UTC] PHP Warning:  x in /app/a.php on line 3
++h Content-Type: text/plain
+= file-app-log | Application log
+/ (?m)^(\[\d{4}-\d\d-\d\d[ T][\d:.]+(?:[+-]\d\d:?\d\d)?\] (?:production|local|staging|dev)\.\w+: [^\n]{2,160}|\d{4}-\d\d-\d\d[ T][\d:.,]+\s+(?:\[[^\]\n]{1,60}\]\s+)?(?:INFO|ERROR|WARN|DEBUG)\s+[^\n]{4,160})
+n response.header.content-type javascript
+. The log shows what the application does, with queries, users and often session tokens.
++ [2024-01-10 10:00:00] production.ERROR: SQLSTATE
++h Content-Type: text/plain
+= file-backup-archive | Archive or backup in the web root | high | tentative
+w request.path (?i)/[\w.-]*(?:backup|bak|www|site|web|html|source|src|db|dump|public|release|deploy)[\w.-]*\.(?:zip|tar|tgz|tar\.gz|rar|7z|gz)$
+h content-type (?i)(zip|x-tar|gzip|x-7z|rar|octet-stream)
+. An archive with a name typical for backups can be downloaded. It often holds the source code and configuration.
++ PK
++q GET /backup.zip
++h Content-Type: application/zip
+= file-har-postman | HAR file or Postman collection
+/ ("creator"\s*:\s*\{\s*"name"\s*:\s*"[^"]{2,40}"[\s\S]{0,400}?"entries"|"_postman_id"\s*:\s*"[^"]{8,60}"|"schema"\s*:\s*"https://schema\.(?:get)?postman\.com/)
+. The file records API requests, usually with working tokens and cookies.
++ {"info":{"_postman_id":"{u}","name":"API"}}
+= file-directory-json | Folder listing as JSON or XML | low
+/ (\[\s*\{\s*"name"\s*:\s*"[^"]{1,120}"\s*,\s*"type"\s*:\s*"(?:file|directory)"\s*,\s*"mtime")
+. The web server lists the files of this folder (nginx autoindex).
++ [{ "name":"backup", "type":"directory", "mtime":"Mon, 01 Jan 2024" }]
++h Content-Type: application/json
+= file-webdav-listing | WebDAV folder listing
+/ (<(?:\w+:)?multistatus\b[^>]*>)
+. The server answers WebDAV requests with a list of files. Check whether it also accepts PUT and MOVE.
++ <?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response>
++s 207
+
+# ---- cloud storage
+@desc The {name} is open to everyone.
+@fix Turn off public listing and check each object's access. Give visitors links to single files instead.
+= bucket-s3-list | S3 bucket listing | high | certain
+/ (<ListBucketResult xmlns="http://s3\.amazonaws\.com/[^>]*>\s*<Name>[^<]{1,100}</Name>)
++ <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>shop-backup</Name>
+= bucket-gcs-list | Google Cloud Storage bucket listing | high | certain
+/ (<ListBucketResult xmlns=['"]http://doc\.s3\.amazonaws\.com/[^>]*>|"kind"\s*:\s*"storage#objects")
++ {"kind": "storage#objects","items":[]}
+= bucket-azure-list | Azure blob container listing | high | certain
+/ (<EnumerationResults (?:ServiceEndpoint|ContainerName|AccountName)="[^"]{4,120}")
++ <EnumerationResults ServiceEndpoint="https://shop.blob.core.windows.net/" ContainerName="x">
+= bucket-firebase-open | Firebase database | high
+w request.url (?i)(?:firebaseio\.com|firebasedatabase\.app)/[^?]*\.json
+/ \A\s*(\{"[^\n]{4,200})
+. The Firebase database answers without a login. Anyone can read this data, and perhaps change it.
+! Write security rules that check auth and the user's own path.
++ {"users":{"1":{"email":"a@b"}}}
++o shop.firebaseio.com
++q GET /.json
+
+# ---- application servers and management endpoints
+@sev medium
+@desc The {name} is reachable. It shows how the application runs and is meant for its administrators only.
+@fix Turn the endpoint off, or allow it only from the management network and after signing in.
+@once host
+= actuator-index | Spring Boot Actuator index
+/ "_links"\s*:\s*\{\s*"self"\s*:\s*\{\s*"href"\s*:\s*"([^"]{2,160}/actuator)"
++ {"_links":{"self":{"href":"http://shop.example/actuator","templated":false}}}
+= actuator-mappings | Spring Boot Actuator mappings
+/ ("dispatcherServlets"\s*:\s*\{)
+. The endpoint lists every URL of the application with the Java method behind it.
++ {"contexts":{"application":{"mappings":{"dispatcherServlets":{}}}}}
+= actuator-beans | Spring Boot Actuator beans
+/ ("beans"\s*:\s*\{\s*"[^"]{2,160}"\s*:\s*\{\s*"aliases")
+. The endpoint lists every component of the application with its libraries.
++ {"contexts":{"a":{"beans":{"userCtrl":{"aliases":[]}}}}}
+= actuator-configprops | Spring Boot Actuator configuration | high
+/ ("beans"\s*:\s*\{\s*"[^"]{2,160}"\s*:\s*\{\s*"prefix")
+. The endpoint shows the application's settings. Values that look like passwords are masked, others are not.
++ {"contexts":{"a":{"beans":{"spring.jpa":{"prefix":"spring.jpa"}}}}}
+= actuator-health-details | Spring Boot Actuator health details | low
+/ ("(?:components|details)"\s*:\s*\{\s*"(?:db|diskSpace|redis|mail|ping|livenessState)"\s*:)
+. The health page shows which database, cache and other services the application uses.
++ {"status":"UP","components":{"db":{"status":"UP"}}}
+= actuator-loggers | Spring Boot Actuator loggers
+/ ("loggers"\s*:\s*\{\s*"ROOT"\s*:\s*\{\s*"configuredLevel")
+. The endpoint lists the application's classes. If it accepts POST, an attacker can turn on logging of passwords and queries.
++ {"levels":["OFF"],"loggers":{"ROOT":{"configuredLevel":"INFO"}}}
+= actuator-httptrace | Spring Boot Actuator request trace | critical
+/ ("(?:traces|exchanges)"\s*:\s*\[\s*\{\s*"timestamp"|\[\{"timestamp":\d+,"info":\{"method")
+. The endpoint shows recent requests with their headers, including session cookies and tokens of other users.
++ {"traces":[{"timestamp":"2024-01-01T00:00:00Z","request":{}}]}
+= actuator-threaddump | Java thread dump
+/ ("threads"\s*:\s*\[\s*\{\s*"threadName"|Full thread dump (?:Java HotSpot|OpenJDK)[^\n<]{0,80})
++ {"threads":[{"threadName":"main"}]}
+= actuator-metrics | Spring Boot Actuator metrics | low
+/ ("names"\s*:\s*\[[^\]]{0,200}"(?:jvm|http\.server|application|system|process)\.[\w.]+")
++ {"names":["jvm.memory.used","http.server.requests"]}
+= actuator-gateway | Spring Cloud Gateway routes | high
+/ ("route_id"\s*:\s*"[^"]{1,80}"[\s\S]{0,200}?"uri"\s*:\s*"[^"]{4,160}")
+. The gateway shows all its routes with internal addresses. If it accepts POST, an attacker can add routes, and on old versions run code.
++ [{"route_id":"users","route_object":{},"uri":"http://10.0.0.5:8080"}]
+= jolokia | Jolokia JMX bridge | critical
+/ ("agent"\s*:\s*"[\d.]+"\s*,\s*"protocol"\s*:\s*"[\d.]+"|"agentType"\s*:\s*"servlet"|"agentContext"\s*:\s*"/jolokia")
+. Jolokia opens the Java management interface over HTTP. Through it an attacker can read secrets and often run code.
++ {"request":{"type":"version"},"value":{"agent":"1.6.2","protocol":"7.2"}}
+= jmx-console | JBoss JMX console | critical
+/ (<title>JBoss JMX Management Console[^<]{0,60}|JMX Agent View|MBean Inspector)
++ <title>JBoss JMX Management Console - Server</title>
+= prometheus-metrics | Prometheus metrics endpoint | low
+/ (?m)^(# HELP [a-z]\w+ [^\n]{2,120}\n# TYPE \w+ (?:counter|gauge|histogram|summary|untyped))
+. The metrics show traffic, versions, internal host names and often the URLs of the application.
++ # HELP go_goroutines Number of goroutines.
++ # TYPE go_goroutines gauge
++h Content-Type: text/plain
+= go-pprof | Go pprof profiler | high
+/ (<title>/debug/pprof/</title>|Types of profiles available:|goroutine profile: total \d+)
+. The profiler shows the command line and memory of the program. Taking a profile also slows the server down on demand.
++ <title>/debug/pprof/</title>
+= go-expvar | Go expvar endpoint
+/ ("cmdline"\s*:\s*\["[^\]]{2,200}\][\s\S]{0,60}?,\s*"memstats"|"memstats"\s*:\s*\{"Alloc")
+. The endpoint shows the program's command line, which can contain passwords, and its memory use.
++ {"cmdline":["/app/server","-db=x"],"memstats":{"Alloc":1}}
+= symfony-profiler | Symfony profiler | high
+/ (<title>Symfony Profiler</title>|id="sf-toolbar|sf-profiler)
+. The profiler stores every request with session, queries and environment, and can show any file of the project.
+! Set APP_ENV=prod and don't install the web profiler in production.
++ <title>Symfony Profiler</title>
+= laravel-telescope | Laravel Telescope or Horizon | high
+/ (<title>(?:Telescope|Horizon)(?: - [^<]{0,60})?</title>|window\.(?:Telescope|Horizon) = \{)
+. Telescope records every request, query, mail and exception. Horizon shows the queue with its data.
++ <title>Telescope - Shop</title>
+= rails-info | Rails info page
+/ (<h2 id="routes">|<title>Rails\.info|Routes match in priority from top to bottom|<th>Path / Url</th>)
+. Rails shows its versions, or every route of the application.
++ <h2>Routes</h2><p>Routes match in priority from top to bottom</p>
+= django-admin | Django admin login page | info
+/ (<title>Log in \| [^<]{0,60}(?:Django site admin|site admin)</title>|<a href="/admin/">Django administration</a>|id="site-name"[^>]*>(?:<a[^>]*>)?Django administration)
+. The Django admin login is reachable by everyone. It is a target for password guessing.
++ <title>Log in | Django site admin</title>
+= nginx-status | Nginx status page | low
+/ (Active connections: \d+\s*\n?\s*server accepts handled requests)
++ Active connections: 3
++ server accepts handled requests
++h Content-Type: text/plain
+= phpfpm-status | PHP-FPM or OPcache status | low
+/ (pool:\s+\w+\s+process manager:\s+\w+|<title>(?:OPcache|APC|APCu) [^<]{0,40}|"opcache_enabled"\s*:\s*(?:true|false))
++ pool:                 www
++ process manager:      dynamic
++h Content-Type: text/plain
+= apache-info | Apache server-info page
+/ (<title>Server Information</title>|Apache Server Information</h1>)
+. The page shows Apache's complete configuration with folders, modules and access rules.
++ <title>Server Information</title>
+= haproxy-stats | HAProxy statistics page
+/ (<title>Statistics Report for HAProxy</title>|# pxname,svname,qcur,qmax)
+. The page shows every server behind the load balancer. In admin mode it can also switch them off.
++ <title>Statistics Report for HAProxy</title>
+= tomcat-examples | Tomcat example applications or docs | low
+/ (<title>Apache Tomcat Examples</title>|<title>JSP Examples</title>|<title>Servlet Examples</title>|<title>Sessions Example</title>|Apache Tomcat Versions?</a>[^<]{0,40})
+. The session example lets a visitor change values in the session of applications on the same server.
++ <title>Apache Tomcat Examples</title>
+= weblogic-console | WebLogic UDDI or async service | high
+/ (<title>UDDI Explorer</title>|Welcome to the (?:\{http://www\.bea\.com/async/AsyncResponseService\}|WebLogic)|AsyncResponseServiceSoap12)
+. Old WebLogic services on this server have been used for server-side requests (SSRF) and for running code.
++ <title>UDDI Explorer</title>
+= coldfusion-admin | ColdFusion administrator | medium
+/ (<title>ColdFusion Administrator(?: Login)?</title>|cfadminPassword)
+. The ColdFusion administrator is reachable. Old versions let attackers read files or sign in without a password.
++ <title>ColdFusion Administrator Login</title>
+= installer-page | Installation or setup page | high
+/ (<title>(?:WordPress (?:&rsaquo;|›) (?:Installation|Setup Configuration File)|Joomla! (?:Web )?Install\w*|Choose language \| Drupal|Magento (?:Setup|Installation)[^<]*|phpMyAdmin setup|[^<]{0,40}(?:Setup|Install(?:ation)?) Wizard[^<]{0,40})</title>)
+. The application's installer is still reachable. Whoever completes it becomes the administrator, or points the site at another database.
+! Finish the installation, then delete the installer.
++ <title>WordPress &rsaquo; Installation</title>
+
+# ---- containers, clusters, data stores
+@sev critical
+@conf firm
+= docker-api | Docker Engine API
+/ ("ApiVersion"\s*:\s*"[\d.]+"[\s\S]{0,300}?"MinAPIVersion"|"DockerRootDir"\s*:|\[\{"Id":"[0-9a-f]{64}","Names":\[)
+. The Docker API gives whoever reaches it full control of the server.
++ {"Version":"20.10","ApiVersion":"1.41","MinAPIVersion":"1.12"}
+= docker-registry | Docker registry catalogue | high
+/ \A\s*(\{"repositories"\s*:\s*\[[^\]]{0,300}\])
+. The registry lists its images and probably lets anyone download them: application code, configuration and secrets inside.
++ {"repositories":["shop/api","shop/web"]}
+= kubernetes-api | Kubernetes API answers without a login
+/ ("kind"\s*:\s*"(?:PodList|SecretList|NamespaceList|NodeList|ServiceList|ConfigMapList|DeploymentList)")
+. The cluster's API answers with its objects. Check whether this needs a login at all.
++ {"kind":"PodList","apiVersion":"v1","items":[]}
+= kubernetes-discovery | Kubernetes API discovery | medium
+/ ("kind"\s*:\s*"APIVersions"|\{\s*"paths"\s*:\s*\[\s*"/\.well-known/openid-configuration",\s*"/api")
+. The cluster's API server can be reached from here and lists its functions.
++ {"kind":"APIVersions","versions":["v1"]}
+= etcd-open | Etcd data store
+/ ("etcdserver"\s*:\s*"[\d.]+"|\{"action":"get","node":\{)
+. etcd stores a cluster's configuration and secrets.
++ {"etcdserver":"3.4.9","etcdcluster":"3.4.0"}
+= consul-open | Consul agent or key store | high
+/ (\{"Config":\{"Datacenter":"[^"]{1,60}"|\[\{"LockIndex":\d+,"Key":"[^"]{1,120}")
+. Consul lists the internal services and its stored settings. With script checks on, it can run commands.
++ {"Config":{"Datacenter":"dc1","NodeName":"x"}}
+= nomad-eureka | Service registry | high
+/ (<applications>\s*<versions__delta>|"applications"\s*:\s*\{\s*"versions__delta"|<title>Eureka</title>|"NomadVersion")
+. The registry lists every internal service with address and port. If it accepts new entries, an attacker can take over traffic.
++ {"applications":{"versions__delta":"1","application":[]}}
+= elasticsearch-open | Elasticsearch or OpenSearch without a login | high
+/ ("cluster_name"\s*:\s*"[^"]{1,80}"[\s\S]{0,200}?"(?:cluster_uuid|lucene_version|number_of_nodes)")
+. The search server answers without a login. Usually everything in it can be read, changed and deleted.
++ {"name":"n1","cluster_name":"shop","cluster_uuid":"x"}
+= elasticsearch-indices | Elasticsearch index list | high
+/ (?m)^((?:green|yellow|red)\s+(?:open|close)\s+\S+\s+\S{22}\s+\d+\s+\d+\s+\d+)
+. The search server lists its indexes with their sizes.
++ yellow open users {a22} 1 1 1200 0 1mb 1mb
++h Content-Type: text/plain
+= couchdb-open | CouchDB database list | high
+/ (\{"couchdb":"Welcome"|\A\s*\["_replicator","_users"[^\]]{0,200}\])
+. CouchDB is reachable. Check whether it was left without an administrator (admin party).
++ {"couchdb":"Welcome","version":"3.1.1"}
+= solr-admin | Solr core status | high
+/ ("responseHeader"\s*:\s*\{[^}]{0,80}\}\s*,\s*"initFailures"|"solr_home"\s*:\s*"[^"]{2,120}")
+. Solr's administration API answers without a login. Several Solr versions let attackers run code this way.
++ {"responseHeader":{"status":0},"initFailures":{},"status":{}}
+= influx-clickhouse | Database web console | high
+/ (<title>(?:InfluxDB[^<]{0,30}|ClickHouse (?:Query|Play)|Neo4j Browser|RedisInsight|Redis Commander[^<]{0,40}|phpRedisAdmin[^<]{0,40}|phpPgAdmin[^<]{0,20}|Mongo Express[^<]{0,40}|Home - Mongo Express|OmniDB|CloudBeaver|SQL Buddy|dbKoda|RockMongo[^<]{0,20})</title>)
+. A console for the database is reachable from here.
++ <title>Neo4j Browser</title>
+= hadoop-ui | Hadoop, Spark or Flink console | high
+/ (<title>(?:Namenode information|All Applications|Spark (?:Master|Worker|Jobs)[^<]{0,60}|Apache Flink Web Dashboard|HBase Master[^<]{0,40}|Hue[^<]{0,30}|Zeppelin|JobHistory|Druid[^<]{0,30})</title>|Hadoop Administration)
+. The console shows the data platform. Several of these let anyone submit a job, which runs code on the cluster.
++ <title>Apache Flink Web Dashboard</title>
+= kafka-ui | Message queue console | high
+/ (<title>(?:UI for Apache Kafka|Kafka Manager|CMAK|AKHQ|Kafdrop[^<]{0,40}|Conduktor[^<]{0,20}|Apache ActiveMQ|NATS[^<]{0,20}|Pulsar Manager|Redpanda Console|Bull Dashboard|Sidekiq|Resque[^<]{0,20}|Flower|Celery Flower)</title>|\[\w+\] Sidekiq)
+. The console shows messages and jobs of the application with their data.
++ <title>UI for Apache Kafka</title>
+
+# ---- consoles by title
+@sev medium
+@conf certain
+@over admin-console-exposed
+@desc The start page of an internal tool is reachable from here. It is a target for default passwords and known vulnerabilities.
+@fix Allow it only from the management network or through a VPN, keep it up to date, and require strong passwords with a second factor.
+= console-ci | Build server (Jenkins, TeamCity, GitLab runner, Drone…)
+/ <title>((?:Dashboard \[Jenkins\]|Sign in \[Jenkins\]|[^<]{0,40}TeamCity[^<]{0,20}|Drone(?: CI)?|GoCD[^<]{0,20}|Bamboo[^<]{0,30}|Buildbot[^<]{0,20}|Concourse|Octopus Deploy|Woodpecker|Rundeck[^<]{0,20}|Spinnaker))\s*</title>
++ <title>Dashboard [Jenkins]</title>
+= console-git | Self-hosted Git server
+/ <title>([^<]{0,60}(?:GitLab|Gitea|Gogs|Gerrit Code Review|Bitbucket|Forgejo|GitBucket|Phabricator|cgit))\s*</title>
+. A Git server is reachable. Look for public projects, open registration and its version.
++ <title>Sign in · GitLab</title>
+= console-artifacts | Artifact repository (Nexus, Artifactory, Harbor…)
+/ <title>(Nexus Repository[^<]{0,20}|Sonatype[^<]{0,30}|(?:JFrog|Artifactory)[^<]{0,20}|Harbor|ProGet[^<]{0,20}|Verdaccio|Apache Archiva[^<]{0,20})\s*</title>
+. The repository may allow anonymous downloads of internal packages and images.
++ <title>Nexus Repository Manager</title>
+= console-monitoring | Monitoring system (Zabbix, Nagios, Netdata…)
+/ <title>([^<]{0,30}(?:Zabbix|Nagios[^<]{0,20}|Icinga[^<]{0,20}|netdata[^<]{0,20}|Cacti|PRTG[^<]{0,40}|Munin[^<]{0,20}|Centreon[^<]{0,20}|LibreNMS|Checkmk[^<]{0,20}|Uptime Kuma|SolarWinds[^<]{0,20}))\s*</title>
++ <title>Zabbix</title>
+= console-tracing | Tracing or alerting console (Jaeger, Zipkin, Alertmanager…)
+/ <title>(Jaeger UI|Zipkin|Alertmanager|Thanos[^<]{0,20}|cAdvisor[^<]{0,30}|Node Exporter|VictoriaMetrics|SkyWalking|SigNoz[^<]{0,20}|Graylog[^<]{0,20})\s*</title>
+. The console shows internal services and their requests, usually without a login.
++ <title>Jaeger UI</title>
+= console-containers | Container platform (Rancher, OpenShift, Kubernetes…)
+/ <title>(Rancher|Red Hat OpenShift[^<]{0,30}|OpenShift[^<]{0,30}|Kubernetes Dashboard|Lens|Longhorn|Kubeapps[^<]{0,20}|Weave Scope|Yacht|Dockge)\s*</title>
++ <title>Rancher</title>
+= console-remote-access | Remote access gateway or VPN
+/ <title>([^<]{0,40}(?:Citrix Gateway|NetScaler[^<]{0,20}|GlobalProtect Portal|Pulse (?:Connect )?Secure|Ivanti Connect Secure|FortiGate|SSL VPN Service|Cisco (?:Secure )?(?:ASA|Firepower)|BIG-IP&reg;|BIG-IP®|SonicWall[^<]{0,40}|Sophos[^<]{0,20}|WatchGuard[^<]{0,20}|OpenVPN(?: Access Server)?|Apache Guacamole|Remote Desktop Web (?:Access|Client)|Check Point[^<]{0,30})[^<]{0,40})</title>
+. Remote access products are among the first things attackers check for known vulnerabilities.
+! Keep the device up to date, require a second factor, and don't expose its administration page to the internet.
++ <title>GlobalProtect Portal</title>
+= console-virtualisation | Virtualisation or server management console
+/ <title>([^<]{0,20}(?:VMware (?:ESXi|vSphere|vCenter|Horizon|Aria|Workspace ONE)|Proxmox Virtual Environment|iLO \d?|iDRAC\d?|Integrated Dell Remote Access|Supermicro BMC|IPMI|XenServer|oVirt|Nutanix[^<]{0,20}|Cockpit|Webmin|ISPConfig|DirectAdmin[^<]{0,20}|VestaCP|CyberPanel|aaPanel)[^<]{0,40})</title>
+. Whoever signs in here controls the servers themselves.
++ <title>Proxmox Virtual Environment</title>
+= console-network-device | Router, camera, printer or storage device
+/ <title>([^<]{0,20}(?:RouterOS|MikroTik|UniFi[^<]{0,20}|EdgeOS|pfSense[^<]{0,20}|OPNsense[^<]{0,20}|Synology[^<]{0,30}|QNAP[^<]{0,30}|TrueNAS|HP (?:LaserJet|Color)[^<]{0,40}|Hikvision[^<]{0,20}|AXIS[^<]{0,30}|NETGEAR[^<]{0,30}|TP-LINK[^<]{0,30}|DrayTek[^<]{0,30}|OpenWrt[^<]{0,20}|Home Assistant)[^<]{0,30})</title>
++ <title>pfSense - Login</title>
+= console-mail | Mail or groupware login
+/ <title>([^<]{0,30}(?:Roundcube Webmail|Zimbra[^<]{0,40}|SOGo|Horde[^<]{0,20}|SquirrelMail[^<]{0,20}|Outlook Web App|iRedAdmin[^<]{0,20}|Postfix Admin|Mailcow[^<]{0,10}|Mailman[^<]{0,20}))[^<]{0,40}</title>
+. The mail login is a target for password guessing and known vulnerabilities.
++ <title>Roundcube Webmail :: Welcome to Roundcube Webmail</title>
+= console-automation | Automation or low-code tool (n8n, Node-RED, Airflow…)
+/ <title>((?:n8n[^<]{0,40}|Node-RED[^<]{0,20}|Retool|Appsmith|ToolJet[^<]{0,20}|Superset|Metabase|Redash|Prefect|Dagster|Temporal[^<]{0,20}|Windmill|Flowise[^<]{0,40}|Langflow|Dify|Open WebUI|MLflow|Label Studio|Kubeflow[^<]{0,20}|Ray Dashboard|ComfyUI))\s*</title>
+. These tools run code or queries by design. Without a login, that is code execution on the server.
++ <title>Node-RED</title>
+= console-ticketing | Internal wiki or ticket system
+/ <title>([^<]{0,60}(?:Confluence|Jira|Redmine|MantisBT|Bugzilla[^<]{0,20}|YouTrack|osTicket[^<]{0,20}|GLPI[^<]{0,20}|OTRS[^<]{0,20}|XWiki|DokuWiki|BookStack|Snipe-IT))\s*</title>
+. Look for public spaces, open registration and the version.
++ <title>System Dashboard - Jira</title>
+
+# ---- API descriptions and consoles
+@over
+@conf firm
+@sev low
+@tags exposed, api
+@desc The {name} is reachable. It describes the interface completely, including operations no page uses.
+@fix For an internal API, allow this only from inside or after signing in. For a public one, check that it lists nothing internal.
+= api-graphiql | GraphQL console (GraphiQL, Playground, Altair…) | medium
+/ (<title>(?:GraphiQL[^<]{0,20}|GraphQL Playground|Altair|GraphQL Voyager|Apollo (?:Server|Sandbox)[^<]{0,20}|Hasura Console)</title>|graphql-playground-react|window\.__APOLLO_EXPLORER|graphiql(?:\.min)?\.js)
++ <title>GraphiQL</title>
+= api-swagger-ui | Swagger UI or ReDoc page | info
+/ (<title>(?:Swagger UI|ReDoc[^<]{0,20}|Scalar API Reference|RapiDoc[^<]{0,20})</title>|SwaggerUIBundle\(|<redoc[ >]|<rapi-doc)
++ <title>Swagger UI</title>
+= api-wsdl | WSDL service description | info
+/ (<(?:wsdl:)?definitions\b[^>]*schemas\.xmlsoap\.org/wsdl/)
++ <wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/">
+= api-wadl | WADL service description | info
+/ (<application xmlns="http://wadl\.dev\.java\.net/[\d/]+")
++ <application xmlns="http://wadl.dev.java.net/2009/02">
+= api-asmx-help | ASP.NET web service test page
+/ (The following operations are supported\.\s+For a formal definition, please review|This web service is using http://tempuri\.org/ as its default namespace)
+. The page lists the service's operations and offers a form to call each.
+! Remove the Documentation protocol in web.config (<remove name="Documentation"/>).
++ The following operations are supported. For a formal definition, please review the Service Description.
+= api-wcf-help | WCF service help page | info
+/ (You have created a service\.\s*(?:</?\w+[^>]*>\s*)*To test this service|<title>Operations at https?://[^<]{4,120}</title>)
++ You have created a service.<P>To test this service, you will need to create a client
+= api-odata | OData metadata | info
+/ (<edmx:Edmx Version="[\d.]+")
+. The metadata lists every entity, field and relation of the data model.
++ <edmx:Edmx Version="4.0">
+= api-graphql-schema | GraphQL schema result | medium
+/ ("__schema"\s*:\s*\{\s*"(?:queryType|types|mutationType|directives)")
+. The full schema came back: every type, query and mutation.
+! Turn introspection off in production, and check rights in every resolver.
++ {"data":{"__schema":{"queryType":{"name":"Query"}}}}
+= api-grpc-ui | GRPC console or reflection | medium
+/ (<title>gRPC UI</title>|grpc\.reflection\.v1(?:alpha)?\.ServerReflection)
++ <title>gRPC UI</title>
+= api-openid-config | OpenID Connect configuration | info
+/ ("authorization_endpoint"\s*:\s*"https?://[^"]{4,200}")
+. The document is public on purpose. It lists the login server's functions: check for response types with tokens in the URL and for open client registration.
+! Turn off grant and response types that aren't used.
++ {"issuer":"https://id.shop.example","authorization_endpoint":"https://id.shop.example/auth"}
+= api-openid-registration | Open client registration | low
+/ ("registration_endpoint"\s*:\s*"https?://[^"]{4,200}")
+. The login server offers dynamic client registration. If it needs no token, anyone can register a client with their own redirect address.
+! Require an initial access token for registration, or turn it off.
++ {"registration_endpoint":"https://id.shop.example/register"}
+= api-app-links | Mobile app link file | info
+w request.path (?i)apple-app-site-association|assetlinks\.json
+/ ("appIDs?"\s*:\s*\[?\s*"[^"]{4,120}"|"package_name"\s*:\s*"[^"]{4,120}")
+. The file is public on purpose. It names the mobile apps and the paths they handle.
+! Nothing to hide. Check that the listed paths don't pass tokens to the app that a page could intercept.
++ {"applinks":{"details":[{"appID":"ABCDE12345.com.shop.app","paths":["/reset/*"]}]}}
++q GET /.well-known/apple-app-site-association
+
+# ---- development servers, reports, CMS
+@tags exposed, info-disclosure
+@sev medium
+@desc The {name} is reachable on this server.
+@fix Serve only the finished production build, and keep development tools and reports off public servers.
+= dev-vite | Vite or webpack development server
+/ (/@vite/client|/@react-refresh|\[webpack-dev-server\]|webpack-hmr|sockjs-node/|__webpack_hmr)
+. The site runs on a development server. Old Vite versions let visitors read any file of the project folder (/@fs/).
++ <script type="module" src="/@vite/client"></script>
+= dev-storybook | Storybook or component gallery | low
+/ (<title>(?:@storybook/[^<]{1,60}|Storybook|[\w /-]{1,40}Styleguide|Ladle)</title>|__STORYBOOK_)
++ <title>Storybook</title>
+= dev-bundle-report | Bundle or test coverage report | low
+/ (<title>(?:Webpack Bundle Analyzer[^<]{0,60}|Code coverage report for [^<]{1,80}|Coverage report[^<]{0,60}|Rollup Visualizer|Allure Report|PHPUnit[^<]{0,30}|Playwright Test Report)</title>|window\.chartData = \[)
+. The report lists source files, sometimes with their full text.
++ <title>Code coverage report for All files</title>
+= dev-apidoc | Generated source documentation | low
+/ (<!-- Generated by javadoc|Generated by <a href="http://www\.doxygen\.org|<title>Index of Functions|JSDoc: Home</title>|Documentation built with <a href="https?://www\.mkdocs)
+. The pages describe classes and functions of the application's source code.
++ <!-- Generated by javadoc (17) -->
+= dev-phpunit | PHPUnit or composer vendor folder | high | tentative
+w request.path (?i)/vendor/(?:phpunit|bin|autoload|composer)|/node_modules/
+/ (\S)
+. The dependency folder is reachable in the web root. An old PHPUnit there runs PHP code sent to eval-stdin.php.
+! Point the web root to the public folder only, so vendor and node_modules lie outside it.
++ x
++q GET /vendor/phpunit/phpunit/README.md
+= dev-console-eval | Web shell or code console | critical
+/ (<title>(?:Web ?[Ss]hell|b374k[^<]{0,20}|c99shell|r57shell|WSO [\d.]+|PHP ?[Ss]hell|Weevely|Interactive Console|IPython|shellinabox|GoTTY|ttyd[^<]{0,30}|Wetty[^<]{0,20})</title>|Safe-mode: (?:<[^>]+>)*OFF[\s\S]{0,60}uname|uid=\d+\([\w-]+\) gid=\d+\([\w-]+\))
+. The page offers a shell on the server, or prints the result of a command. If you didn't put it there, someone else did: treat the server as compromised.
+! Take the server offline, keep a copy for the investigation, and rebuild it from a clean source.
++ uid=33(www-data) gid=33(www-data) groups=33(www-data)
+= cms-wp-users | WordPress user list | low
+w request.path (?i)/wp/v2/users|/wp-json|author
+/ (\{"id":\d+,"name":"[^"]{1,80}","url":"[^"]{0,200}","description":"[^"]{0,400}","link":"[^"]{4,200}","slug":"[^"]{1,80}")
+. WordPress lists its users with their login names, which helps password guessing.
+! Require a login for /wp-json/wp/v2/users, for example with a security plugin.
++ [{"id":1,"name":"Ana","url":"","description":"","link":"https:\/\/shop.example\/author\/ana\/","slug":"ana"}]
++q GET /wp-json/wp/v2/users
+= cms-wp-xmlrpc | WordPress XML-RPC interface | low
+/ (XML-RPC server accepts POST requests only)
+. xmlrpc.php can be used to guess many passwords in one request and to send requests to other sites (pingback).
+! Block xmlrpc.php if no app needs it.
++ XML-RPC server accepts POST requests only.
+= cms-wp-debug-log | WordPress debug log | high
+w request.path (?i)debug\.log$
+/ (?m)^(\[\d\d-\w{3}-\d{4} [\d:]+ \w+\] [^\n]{1,160})
+. The log shows folders, plugins, queries and sometimes customer data.
+! Set WP_DEBUG_LOG to false, or to a path outside the web root, and delete the file.
++ [10-Jan-2024 10:00:00 UTC] x
++q GET /wp-content/debug.log
+= cms-readme | CMS readme or changelog | info
+w request.path (?i)(?:readme|changelog|release-?notes|install|upgrade)[\w.-]*\.(?:html?|txt|md)$
+/ ((?:<br />\s*)?[Vv]ersion \d+\.\d+[\d.]*|Drupal \d+\.\d+[\d.]*, \d{4}-\d\d-\d\d|Joomla! \d[\d.]*|=== [^=\n]{2,80} ===|Stable tag: [\d.]+)
+. The file shows the exact version of the software or plugin, so known vulnerabilities can be looked up.
++ Drupal 7.58, 2018-03-28
++q GET /CHANGELOG.txt
+= cms-robots-sensitive | Robots.txt with sensitive paths | info
+w request.path (?i)^/robots\.txt$
+/ (?im)^\s*(Disallow:\s*/[^\s#]*(?:admin|backup|private|internal|secret|config|staff|cgi-bin|phpmyadmin|dev|test|old|tmp|api|hidden|manage|portal|wp-admin)[^\s#]*)
+. robots.txt points to paths the owner would rather not see visited. It keeps search engines out, nobody else.
+! Protect the paths with a login, and leave them out of robots.txt.
++ User-agent: *
++ Disallow: /admin-old/
++q GET /robots.txt
++h Content-Type: text/plain

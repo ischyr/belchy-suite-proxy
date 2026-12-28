@@ -23,8 +23,11 @@
 //! `request.method`, `request.url`, `request.path`, `request.query`, `request.body`,
 //! `request.headers`, `request.header.<name>`. Operators: `contains`, `not_contains`, `regex`,
 //! `not_regex`, `equals`, `not_equals`, `greater_than`, `less_than`, `exists`.
+//! `request.params` holds the decoded parameters, `fact.<name>` an answer from `facts.rs`; `valid`
+//! after a regex adds a test for the matched text (a checksum, a real key).
 //! Variables: `{{payload}}`, `{{random}}`, `{{param}}`, `{{original}}`, `{{host}}`, `{{match}}`.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -35,12 +38,15 @@ use std::time::{Duration, Instant};
 use parking_lot::{Mutex, RwLock};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::facts::{Cx, Ex};
+use crate::findings::{Added, Bytes, Findings, Key, PlaceRow};
+use crate::passivepack::{Once, Packs};
 
 use crate::client;
 use crate::http::{self, Head, MessageView, Target};
 
-const MAX_ISSUES: usize = 5000;
 const MAX_SCAN_REQUESTS: usize = 200_000;
 
 // ---------------------------------------------------------------------------- definition
@@ -144,6 +150,9 @@ pub struct Matcher {
     pub absent_in_baseline: bool,
     #[serde(default)]
     pub case_sensitive: bool,
+    /// a test the text a regex matched has to pass, e.g. a checksum (names: `facts::VALIDATORS`)
+    #[serde(default)]
+    pub valid: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -197,6 +206,13 @@ pub struct CheckDef {
     pub condition: Cond,
     #[serde(default)]
     pub report: String,
+    /// passive checks: `match` gives one issue per distinct value found; `page` and `host` one per
+    /// host. Every issue lists all addresses.
+    #[serde(default)]
+    pub once: Option<String>,
+    /// passive checks: ids of more general checks that stay quiet when this one fires
+    #[serde(default)]
+    pub over: Vec<String>,
 }
 
 impl CheckDef {
@@ -230,10 +246,12 @@ const FIELDS: &[&str] = &[
     "request.query",
     "request.body",
     "request.headers",
+    // every query and form parameter, decoded, one name=value per line
+    "request.params",
 ];
 
 fn build_regex(p: &str, case_sensitive: bool) -> Result<Regex, String> {
-    RegexBuilder::new(p).case_insensitive(!case_sensitive).size_limit(1 << 22).build().map_err(|e| e.to_string())
+    RegexBuilder::new(p).case_insensitive(!case_sensitive).size_limit(1 << 24).build().map_err(|e| e.to_string())
 }
 
 /// Result of compiling a (draft) check and, for passive checks, running it on known evidence.
@@ -282,11 +300,14 @@ pub fn compile(source: &str) -> Result<Compiled, String> {
     if def.kind == Kind::Active && def.run_for() == RunFor::Host && def.request.is_none() {
         return Err("request: a host check needs a request (method + path) to send".into());
     }
+    if def.once.as_deref().is_some_and(|o| crate::passivepack::Once::parse(o).is_none()) {
+        return Err("once: use page, host or match".into());
+    }
     let mut matchers = Vec::new();
     for (i, m) in def.matchers.iter().enumerate() {
         let n = i + 1;
         let w = m.r#where.to_ascii_lowercase();
-        let known = FIELDS.contains(&w.as_str()) || w.starts_with("response.header.") || w.starts_with("request.header.");
+        let known = FIELDS.contains(&w.as_str()) || w.starts_with("response.header.") || w.starts_with("request.header.") || w.starts_with("fact.");
         if !known {
             return Err(format!("match #{n}: unknown field “{}” (e.g. response.body, response.status, response.header.location)", m.r#where));
         }
@@ -302,6 +323,14 @@ pub fn compile(source: &str) -> Result<Compiled, String> {
             Some(p) if !p.contains("{{") => Some(build_regex(p, m.case_sensitive).map_err(|e| format!("match #{n}: invalid regex: {e}"))?),
             _ => None,
         };
+        if let Some(v) = &m.valid {
+            if m.regex.is_none() {
+                return Err(format!("match #{n}: valid only works together with regex"));
+            }
+            if !crate::facts::VALIDATORS.contains(&v.as_str()) {
+                return Err(format!("match #{n}: unknown test “{v}” (one of: {})", crate::facts::VALIDATORS.join(", ")));
+            }
+        }
         matchers.push(CompiledMatcher { m: Matcher { r#where: w, ..m.clone() }, re });
     }
     Ok(Compiled { def, matchers })
@@ -356,6 +385,16 @@ fn expand(s: &str, v: &Vars) -> String {
     out
 }
 
+fn severity_of(s: &str) -> Severity {
+    match s {
+        "critical" => Severity::Critical,
+        "high" => Severity::High,
+        "medium" => Severity::Medium,
+        "low" => Severity::Low,
+        _ => Severity::Info,
+    }
+}
+
 fn random_token() -> String {
     const A: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut x = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64) ^ 0x9E37_79B9_7F4A_7C15;
@@ -376,15 +415,28 @@ pub struct EvalCtx<'a> {
     pub response: Option<&'a [u8]>,
     pub time_ms: u64,
     body: OnceCell<String>,
+    ex: OnceCell<Ex<'a>>,
+    /// the exchange as the passive checks already parsed it
+    shared: Option<&'a Ex<'a>>,
 }
 
 impl<'a> EvalCtx<'a> {
     pub fn new(target: &'a Target, request: &'a [u8], response: Option<&'a [u8]>, time_ms: u64) -> Self {
-        Self { target, request, response, time_ms, body: OnceCell::new() }
+        Self { target, request, response, time_ms, body: OnceCell::new(), ex: OnceCell::new(), shared: None }
+    }
+
+    fn ex(&self) -> &Ex<'_> {
+        match self.shared {
+            Some(x) => x,
+            None => self.ex.get_or_init(|| Ex::from_raw(self.target, self.request, self.response.unwrap_or_default())),
+        }
     }
 
     fn resp_body(&self) -> Option<&str> {
         let r = self.response?;
+        if let Some(x) = self.shared {
+            return Some(&x.body);
+        }
         Some(self.body.get_or_init(|| {
             let bs = http::split_head(r);
             let head = Head::parse(&r[..bs]);
@@ -403,16 +455,23 @@ impl<'a> EvalCtx<'a> {
         }
     }
 
-    pub fn field(&self, name: &str) -> Option<String> {
+    pub fn field(&self, name: &str) -> Option<Cow<'_, str>> {
         if let Some(h) = name.strip_prefix("response.header.") {
-            return Self::header_values(self.response?, h);
+            return Self::header_values(self.response?, h).map(Cow::Owned);
         }
         if let Some(h) = name.strip_prefix("request.header.") {
-            return Self::header_values(self.request, h);
+            return Self::header_values(self.request, h).map(Cow::Owned);
+        }
+        if name == "response.body" {
+            return self.resp_body().map(Cow::Borrowed);
+        }
+        if let Some(f) = name.strip_prefix("fact.") {
+            let v = Cx::new(self.ex()).fact(f);
+            return (!v.is_empty()).then(|| Cow::Owned(v.join("\n")));
         }
         let req_split = http::split_head(self.request);
-        Some(match name {
-            "response.body" => self.resp_body()?.to_string(),
+        Some(Cow::Owned(match name {
+            "request.params" => Cx::new(self.ex()).field(name)?.into_owned(),
             "response.headers" => {
                 let r = self.response?;
                 String::from_utf8_lossy(&r[..http::split_head(r)]).into_owned()
@@ -430,7 +489,7 @@ impl<'a> EvalCtx<'a> {
             "request.body" => String::from_utf8_lossy(&self.request[req_split..]).into_owned(),
             "request.headers" => String::from_utf8_lossy(&self.request[..req_split]).into_owned(),
             _ => return None,
-        })
+        }))
     }
 }
 
@@ -452,6 +511,10 @@ fn op_match(cm: &CompiledMatcher, value: Option<&str>, vars: &Vars) -> (bool, Op
     }
     if let Some(p) = &m.regex {
         let Some(re) = regex_for(p) else { return (false, None) };
+        if let Some(test) = &m.valid {
+            let hit = value.and_then(|v| re.captures_iter(v).take(200).find_map(|c| crate::facts::valid(test, c.get(1).or_else(|| c.get(0))?.as_str().trim())));
+            return (hit.is_some(), hit);
+        }
         return match value.and_then(|v| re.captures(v)) {
             Some(c) => (true, c.get(1).or_else(|| c.get(0)).map(|x| x.as_str().chars().take(200).collect())),
             None => (false, None),
@@ -477,7 +540,9 @@ fn op_match(cm: &CompiledMatcher, value: Option<&str>, vars: &Vars) -> (bool, Op
         return (num.map_or(false, |n| n < l), num.map(|n| n.to_string()));
     }
     if let Some(e) = m.exists {
-        return (value.is_some() == e, None);
+        // a fact that holds says what it found
+        let what = value.filter(|_| e && m.r#where.starts_with("fact.")).map(|v| v.lines().next().unwrap_or("").to_string());
+        return (value.is_some() == e, what);
     }
     (false, None)
 }
@@ -748,7 +813,7 @@ fn template_request(t: &ReqTemplate, original: &str, vars: &Vars) -> String {
 
 // ---------------------------------------------------------------------------- issues
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Issue {
     pub id: u64,
     pub check_id: String,
@@ -766,6 +831,10 @@ pub struct Issue {
     pub remediation: String,
     pub time: u64,
     pub entry_id: Option<u64>,
+    /// how many addresses this issue was seen at (the fields above describe one of them)
+    pub addresses: usize,
+    /// there are more addresses than Belchy lists
+    pub more: bool,
     pub target: Target,
 }
 
@@ -784,15 +853,18 @@ pub struct RichIssue {
     pub dedupe: String,
 }
 
+/// An issue with the exchange that proves it. Shared: one exchange often raises several issues.
 struct IssueData {
     issue: Issue,
-    request: Vec<u8>,
-    response: Option<Vec<u8>>,
+    request: Bytes,
+    response: Option<Bytes>,
 }
 
 #[derive(Serialize)]
 pub struct IssueView {
     pub issue: Issue,
+    /// the issue in the list this address belongs to
+    pub row: u64,
     pub request: MessageView,
     pub response: Option<MessageView>,
 }
@@ -810,8 +882,11 @@ pub struct CheckInfo {
     pub enabled: bool,
     pub error: Option<String>,
     pub source: String,
-    /// "file" or the extension id that contributed it
+    /// "file", "native", "pack" (built-in, from a check pack) or the extension id that contributed it
     pub origin: String,
+    /// category of a built-in pack check
+    pub pack: String,
+    pub description: String,
 }
 
 struct CheckFile {
@@ -849,7 +924,11 @@ pub struct Checks {
     dir: PathBuf,
     files: RwLock<Vec<CheckFile>>,
     disabled: RwLock<HashSet<String>>,
-    issues: Mutex<Vec<Arc<IssueData>>>,
+    /// the built-in passive checks (hundreds, see passivepack.rs); empty until the licence unlocks them
+    packs: RwLock<Arc<Packs>>,
+    found: Mutex<Findings>,
+    /// issues with new addresses the UI hasn't been told about yet
+    grown: Mutex<HashSet<u64>>,
     seen: Mutex<HashSet<String>>,
     next_issue: AtomicU64,
     scans: Mutex<HashMap<u64, Arc<AtomicBool>>>,
@@ -914,7 +993,9 @@ impl Checks {
             dir,
             files: RwLock::new(Vec::new()),
             disabled: RwLock::new(disabled),
-            issues: Mutex::new(Vec::new()),
+            packs: RwLock::new(Arc::new(Packs::new(Vec::new()))),
+            found: Mutex::new(Findings::default()),
+            grown: Mutex::new(HashSet::new()),
             seen: Mutex::new(HashSet::new()),
             next_issue: AtomicU64::new(1),
             scans: Mutex::new(HashMap::new()),
@@ -982,13 +1063,18 @@ impl Checks {
 
     /// After activation (protected builds can read the defaults only then): seed + reload.
     pub fn seed_defaults(&self) {
-        if Self::seed_into(&self.dir) {
-            self.reload();
-        }
+        Self::seed_into(&self.dir);
+        self.reload();
     }
 
     /// Re-reads every `*.yaml` in the checks folder (extension checks are kept).
     pub fn reload(&self) {
+        if self.packs.read().checks.is_empty() {
+            let files = crate::protect::assets_under("packs/");
+            if !files.is_empty() {
+                *self.packs.write() = Arc::new(Packs::load(&files));
+            }
+        }
         let mut list: Vec<CheckFile> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
             let mut paths: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "yaml" || x == "yml")).collect();
@@ -1024,13 +1110,39 @@ impl Checks {
                     error: None,
                     source: f.source.clone(),
                     origin: f.origin.clone(),
+                    pack: String::new(),
+                    description: c.def.description.clone(),
                 },
-                Err(e) => CheckInfo { file: f.file.clone(), id: f.file.trim_end_matches(".yaml").into(), name: f.file.clone(), kind: None, severity: None, run_for: None, tags: Vec::new(), enabled: false, error: Some(e.clone()), source: f.source.clone(), origin: f.origin.clone() },
+                Err(e) => CheckInfo { file: f.file.clone(), id: f.file.trim_end_matches(".yaml").into(), name: f.file.clone(), kind: None, severity: None, run_for: None, tags: Vec::new(), enabled: false, error: Some(e.clone()), source: f.source.clone(), origin: f.origin.clone(), pack: String::new(), description: String::new() },
             })
             .collect();
+        // a check of the user's own with the same id replaces the built-in one
+        let own: HashSet<String> = out.iter().map(|c| c.id.clone()).collect();
+        for c in self.packs.read().checks.iter().filter(|c| !own.contains(&c.id)) {
+            out.push(CheckInfo {
+                file: format!("{}.pack", c.id),
+                id: c.id.clone(),
+                name: c.name.clone(),
+                kind: Some(Kind::Passive),
+                severity: Some(severity_of(&c.severity)),
+                run_for: None,
+                tags: c.tags.clone(),
+                enabled: !disabled.contains(&c.id),
+                error: None,
+                source: String::new(), // sent when it is opened (`pack_source`)
+                origin: "pack".into(),
+                pack: c.pack.clone(),
+                description: c.description.clone(),
+            });
+        }
         drop(disabled);
         out.extend(self.native_infos());
         out
+    }
+
+    /// A built-in pack check in the format of the checks folder.
+    pub fn pack_source(&self, id: &str) -> Option<String> {
+        self.packs.read().get(id).map(crate::passivepack::to_yaml)
     }
 
     /// Validates and saves a check; `previous_file` is removed when the id (file name) changed.
@@ -1061,13 +1173,15 @@ impl Checks {
         Ok(())
     }
 
-    pub fn set_enabled(&self, id: &str, enabled: bool) {
+    pub fn set_enabled(&self, ids: &[String], enabled: bool) {
         {
             let mut d = self.disabled.write();
-            if enabled {
-                d.remove(id);
-            } else {
-                d.insert(id.to_string());
+            for id in ids {
+                if enabled {
+                    d.remove(id);
+                } else {
+                    d.insert(id.to_string());
+                }
             }
         }
         if let Ok(s) = serde_json::to_string(&*self.disabled.read()) {
@@ -1090,6 +1204,7 @@ impl Checks {
                 for m in NATIVE {
                     d.insert(m.id.to_string());
                 }
+                d.extend(self.packs.read().checks.iter().map(|c| c.id.clone()));
             }
         }
         if let Ok(s) = serde_json::to_string(&*self.disabled.read()) {
@@ -1125,21 +1240,54 @@ impl Checks {
 
     // ---- issues
 
-    fn add_issue(&self, app: &AppHandle, data: IssueData, dedupe: String) -> bool {
-        if !self.seen.lock().insert(dedupe) {
-            return false;
-        }
-        let issue = data.issue.clone();
-        {
-            let mut list = self.issues.lock();
-            list.push(Arc::new(data));
-            let n = list.len();
-            if n > MAX_ISSUES {
-                list.drain(..n - MAX_ISSUES);
+    /// Adds a finding: a new issue, or one more address of an issue that is already in the list.
+    /// False when this address is known.
+    fn add_issue(&self, app: &AppHandle, data: IssueData, key: impl Into<Key>) -> bool {
+        self.add_finding(app, data.issue, Some((data.request, data.response)), key.into())
+    }
+
+    fn add_finding(&self, app: &AppHandle, mut issue: Issue, evidence: Option<(Bytes, Option<Bytes>)>, key: Key) -> bool {
+        let added = self.found.lock().add(issue.clone(), evidence, key);
+        match added {
+            Added::Known => return false,
+            Added::New => {
+                let _ = app.emit("issues:new", vec![issue]);
+            }
+            Added::Address { row } => {
+                // an active test that works at one more place is news; one more page without a header isn't
+                if issue.source != "passive" {
+                    issue.addresses = 0;
+                    let _ = app.emit("issues:address", vec![issue]);
+                }
+                self.tell_grown(app, row);
             }
         }
-        let _ = app.emit("issues:new", vec![issue]);
+        if let Some(eng) = app.try_state::<Arc<crate::engine::Engine>>() {
+            eng.persist_issues();
+        }
         true
+    }
+
+    /// Tells the UI about issues with new addresses, at most a few times a second.
+    fn tell_grown(&self, app: &AppHandle, row: u64) {
+        {
+            let mut g = self.grown.lock();
+            g.insert(row);
+            if g.len() > 1 {
+                return; // a message is already on its way
+            }
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let Some(eng) = app.try_state::<Arc<crate::engine::Engine>>() else { return };
+            let ids = std::mem::take(&mut *eng.checks.grown.lock());
+            let rows: Vec<serde_json::Value> = {
+                let f = eng.checks.found.lock();
+                ids.into_iter().filter_map(|id| f.count(id).map(|(n, more)| serde_json::json!({ "id": id, "addresses": n, "more": more }))).collect()
+            };
+            let _ = app.emit("issues:grown", rows);
+        });
     }
 
     fn make_issue(&self, c: &Compiled, source: &str, target: &Target, request: &[u8], vars: &Vars, entry_id: Option<u64>) -> Issue {
@@ -1161,6 +1309,8 @@ impl Checks {
             remediation: c.def.remediation.clone(),
             time: crate::engine::now_ms(),
             entry_id,
+            addresses: 1,
+            more: false,
             target: target.clone(),
         }
     }
@@ -1187,11 +1337,13 @@ impl Checks {
             remediation: String::new(),
             time: crate::engine::now_ms(),
             entry_id: None,
+            addresses: 1,
+            more: false,
             target,
         };
         let key = format!("ext|{source}|{name}|{url}|{detail}");
         let id = issue.id;
-        self.add_issue(app, IssueData { issue, request, response }, key);
+        self.add_issue(app, IssueData { issue, request: Arc::new(request), response: response.map(Arc::new) }, key);
         id
     }
 
@@ -1215,24 +1367,41 @@ impl Checks {
             remediation: r.remediation,
             time: crate::engine::now_ms(),
             entry_id: None,
+            addresses: 1,
+            more: false,
             target,
         };
         let id = issue.id;
-        self.add_issue(app, IssueData { issue, request, response }, r.dedupe).then_some(id)
+        self.add_issue(app, IssueData { issue, request: Arc::new(request), response: response.map(Arc::new) }, r.dedupe).then_some(id)
     }
 
+    /// The issue list, one row per finding and host.
     pub fn issues(&self) -> Vec<Issue> {
-        self.issues.lock().iter().map(|d| d.issue.clone()).collect()
+        self.found.lock().rows()
     }
 
-    pub fn issue(&self, id: u64) -> Option<IssueView> {
-        let d = self.issues.lock().iter().find(|d| d.issue.id == id).cloned()?;
-        Some(IssueView { issue: d.issue.clone(), request: http::view(&d.request), response: d.response.as_deref().map(http::view) })
+    pub fn issue_count(&self) -> usize {
+        self.found.lock().len()
     }
 
-    /// An issue with its raw request/response bytes (for re-use as evidence).
-    pub fn issue_raw(&self, id: u64) -> Option<(Issue, Vec<u8>, Option<Vec<u8>>)> {
-        self.issues.lock().iter().find(|d| d.issue.id == id).map(|d| (d.issue.clone(), d.request.clone(), d.response.clone()))
+    /// Every address of every issue, each as an issue of its own.
+    pub fn issues_flat(&self) -> Vec<Issue> {
+        self.found.lock().flat()
+    }
+
+    /// The addresses of an issue.
+    pub fn issue_places(&self, row: u64) -> Vec<PlaceRow> {
+        self.found.lock().places(row)
+    }
+
+    pub fn search_issues(&self, q: &str) -> Vec<u64> {
+        self.found.lock().search(q)
+    }
+
+    /// The issue at one address: its row, and its raw request/response where they were kept (the
+    /// rest is in History, see `Engine::issue_raw`).
+    pub(crate) fn issue_at(&self, id: u64) -> Option<(Issue, u64, Option<(Bytes, Option<Bytes>)>)> {
+        self.found.lock().get(id)
     }
 
     /// True when a check with this id is already loaded (file, extension or built-in).
@@ -1241,56 +1410,148 @@ impl Checks {
     }
 
     pub fn delete_issues(&self, ids: &[u64]) {
-        let mut list = self.issues.lock();
-        list.retain(|d| !ids.contains(&d.issue.id));
+        self.found.lock().delete(ids);
+    }
+
+    pub fn delete_places(&self, app: &AppHandle, ids: &[u64]) {
+        let changed = self.found.lock().delete_places(ids);
+        for row in changed {
+            self.tell_grown(app, row);
+        }
+    }
+
+    /// Issues per severity: critical, high, medium, low, info.
+    pub fn tally(&self) -> [u32; 5] {
+        self.found.lock().tally()
+    }
+
+    /// What a saved project still has to write.
+    pub(crate) fn take_changes(&self) -> crate::findings::Changes {
+        self.found.lock().take_changes()
+    }
+
+    /// The current issues go into a project that was just created from them.
+    pub(crate) fn keep_issues(&self) {
+        self.found.lock().track_all();
+    }
+
+    /// The issues of the project being opened (none for a temporary one).
+    pub(crate) fn load_issues(&self, saved: crate::project::SavedIssues, track: bool) {
+        self.seen.lock().clear();
+        let top = self.found.lock().load(saved.rows, saved.places, saved.marks, track);
+        self.next_issue.fetch_max(top + 1, Ordering::SeqCst);
     }
 
     pub fn clear_issues(&self) {
-        self.issues.lock().clear();
+        self.found.lock().clear();
         self.seen.lock().clear();
     }
 
     // ---- passive
 
+    /// What a passive finding belongs to: one issue per check and host, or per value that was found.
+    fn passive_key(id: &str, once: Once, origin: &str, path: &str, matched: &str) -> Key {
+        let what = if once == Once::Match { format!("p|{id}|{origin}|{matched}") } else { format!("p|{id}|{origin}") };
+        Key::passive(what, path)
+    }
+
+    fn pack_issue(&self, c: &crate::passivepack::Check, target: &Target, request: &[u8], vars: Vars, entry_id: u64) -> Issue {
+        let (_, p, q) = http::request_line_parts(request);
+        Issue {
+            id: self.next_issue.fetch_add(1, Ordering::SeqCst),
+            check_id: c.id.clone(),
+            name: c.name.clone(),
+            severity: severity_of(&c.severity),
+            confidence: match c.confidence.as_str() {
+                "certain" => Confidence::Certain,
+                "firm" => Confidence::Firm,
+                _ => Confidence::Tentative,
+            },
+            source: "passive".into(),
+            host: target.host.clone(),
+            url: format!("{}{}{}", target.origin(), p, if q.is_empty() { String::new() } else { format!("?{q}") }),
+            param: None,
+            payload: None,
+            detail: expand(&c.report, &vars),
+            description: c.description.clone(),
+            remediation: c.fix.clone(),
+            time: crate::engine::now_ms(),
+            entry_id: Some(entry_id),
+            addresses: 1,
+            more: false,
+            target: target.clone(),
+        }
+    }
+
     /// Runs the enabled passive checks on one proxied exchange.
     pub fn passive(&self, app: &AppHandle, target: &Target, request: &[u8], response: &[u8], time_ms: u64, entry_id: u64) {
-        let checks = self.enabled(Kind::Passive);
+        let ex = Ex::from_raw(target, request, response);
+        let mut checks = self.enabled(Kind::Passive);
+        // checks that silence others go first (the sort keeps the order of the rest)
+        checks.sort_by_key(|c| c.def.over.is_empty());
+        let vars_for = |matched: String| Vars { host: target.origin(), matched, ..Default::default() };
+        let (_, path, _) = http::request_line_parts(request);
+        // one copy of the exchange for all issues it raises
+        let evidence: OnceCell<(Bytes, Option<Bytes>)> = OnceCell::new();
+        let raise = |key: Key, issue: &dyn Fn() -> Issue| {
+            // most pages only repeat what is known: find out before building anything
+            let Some(keep) = self.found.lock().wants(&key) else { return };
+            let ev = keep.then(|| evidence.get_or_init(|| (Arc::new(request.to_vec()), Some(Arc::new(response.to_vec())))).clone());
+            self.add_finding(app, issue(), ev, key);
+        };
+        // the built-in packs first: a precise finding silences the general checks it names
+        let mut quiet: HashSet<String> = HashSet::new();
+        let packs = self.packs.read().clone();
+        if !packs.checks.is_empty() {
+            let mut off = self.disabled.read().clone();
+            off.extend(self.files.read().iter().filter_map(|f| f.compiled.as_ref().ok()).map(|c| c.def.id.clone()));
+            for hit in packs.run(&Cx::new(&ex), &off) {
+                let c = hit.check;
+                quiet.extend(c.over.iter().cloned());
+                let key = Self::passive_key(&c.id, c.once, &target.origin(), &path, &hit.evidence);
+                raise(key, &|| self.pack_issue(c, target, request, vars_for(hit.evidence.clone()), entry_id));
+            }
+        }
         if !checks.is_empty() {
-            let ctx = EvalCtx::new(target, request, Some(response), time_ms);
-            let (_, path, _) = http::request_line_parts(request);
+            let mut ctx = EvalCtx::new(target, request, Some(response), time_ms);
+            ctx.shared = Some(&ex);
             for c in checks {
-                let mut vars = Vars { host: target.origin(), ..Default::default() };
-                if let Some(m) = evaluate(&c, &ctx, None, &vars) {
-                    vars.matched = m;
-                    let key = match c.def.run_for() {
-                        RunFor::Host => format!("p|{}|{}", c.def.id, target.origin()),
-                        _ => format!("p|{}|{}{}", c.def.id, target.origin(), path),
+                if quiet.contains(&c.def.id) {
+                    continue;
+                }
+                if let Some(m) = evaluate(&c, &ctx, None, &vars_for(String::new())) {
+                    let vars = vars_for(m);
+                    quiet.extend(c.def.over.iter().cloned());
+                    let once = match (c.def.once.as_deref().and_then(Once::parse), c.def.run_for()) {
+                        (Some(o), _) => o,
+                        (None, RunFor::Host) => Once::Host,
+                        _ => Once::Page,
                     };
-                    let issue = self.make_issue(&c, "passive", target, request, &vars, Some(entry_id));
-                    self.add_issue(app, IssueData { issue, request: request.to_vec(), response: Some(response.to_vec()) }, key);
+                    let key = Self::passive_key(&c.def.id, once, &target.origin(), &path, &vars.matched);
+                    raise(key, &|| self.make_issue(&c, "passive", target, request, &vars, Some(entry_id)));
                 }
             }
         }
         // native (Rust) passive checks
+        let body = LazyBody::with(response, &ex.body);
         {
             let disabled = self.disabled.read();
             if !disabled.contains("native-csp") {
                 drop(disabled);
-                self.csp_check(app, target, request, response);
+                self.csp_check(app, entry_id, target, request, response);
             }
         }
         if !self.disabled.read().contains("native-outdated-component") {
-            self.outdated_check(app, target, request, response);
+            self.outdated_check(app, entry_id, target, request, response, &body);
         }
-        let body = LazyBody::new(response);
         if !self.disabled.read().contains("native-jwt") {
-            self.jwt_check(app, target, request, response, &body);
+            self.jwt_check(app, entry_id, target, request, response, &body);
         }
         if !self.disabled.read().contains("native-card-numbers") {
-            self.card_check(app, target, request, response, &body);
+            self.card_check(app, entry_id, target, request, response, &body);
         }
         if !self.disabled.read().contains("native-third-party-scripts") {
-            self.script_sri_check(app, target, request, response, &body);
+            self.script_sri_check(app, entry_id, target, request, response, &body);
         }
     }
 
@@ -1461,7 +1722,7 @@ impl Checks {
                                 let issue = me.make_issue(c, "active", &target, &vraw, &v2, None);
                                 let issue_id = issue.id;
                                 let key = format!("a|{}|{}|{}", c.def.id, issue.url.split('?').next().unwrap_or(""), v2.param);
-                                if me.add_issue(&app, IssueData { issue, request: vraw.clone(), response: Some(ex.response.clone()) }, key) {
+                                if me.add_issue(&app, IssueData { issue, request: Arc::new(vraw.clone()), response: Some(Arc::new(ex.response.clone())) }, key) {
                                     found += 1;
                                     me.mark_log(&app, log_id, issue_id);
                                 }
@@ -1731,16 +1992,21 @@ fn resp_header(raw: &[u8], name: &str) -> Option<String> {
 /// The decoded response body, decoded at most once and only if a check asks for it.
 struct LazyBody<'a> {
     raw: &'a [u8],
-    cell: OnceCell<String>,
+    cell: OnceCell<Cow<'a, str>>,
 }
 
 impl<'a> LazyBody<'a> {
+    #[cfg(test)]
     fn new(raw: &'a [u8]) -> Self {
         Self { raw, cell: OnceCell::new() }
     }
+    /// A body that was decoded already.
+    fn with(raw: &'a [u8], body: &'a str) -> Self {
+        Self { raw, cell: OnceCell::from(Cow::Borrowed(body)) }
+    }
     /// At most `max` bytes of the body (cut on a char boundary).
     fn get(&self, max: usize) -> &str {
-        let b = self.cell.get_or_init(|| decoded_body(self.raw));
+        let b = self.cell.get_or_init(|| Cow::Owned(decoded_body(self.raw)));
         let mut end = b.len().min(max);
         while !b.is_char_boundary(end) {
             end -= 1;
@@ -2249,6 +2515,8 @@ impl Checks {
                 error: None,
                 source: native_source(m),
                 origin: "native".into(),
+                pack: String::new(),
+                description: m.description.to_string(),
             })
             .collect()
     }
@@ -2267,7 +2535,10 @@ impl Checks {
 
     /// Raises an issue from a native check (its own dedupe key, severity and confidence).
     #[allow(clippy::too_many_arguments)]
-    fn report_native(&self, app: &AppHandle, m: &NativeMeta, severity: Severity, confidence: Confidence, target: &Target, request: &[u8], response: Option<&[u8]>, param: Option<String>, detail: String, dedupe: String) -> bool {
+    fn report_native(&self, app: &AppHandle, entry_id: Option<u64>, m: &NativeMeta, severity: Severity, confidence: Confidence, target: &Target, request: &[u8], response: Option<&[u8]>, param: Option<String>, detail: String, key: impl Into<Key>) -> bool {
+        let key = key.into();
+        // only passive findings name their group: they may be known already, or need no copy of the exchange
+        let keep = if key.group.is_none() { true } else if let Some(k) = self.found.lock().wants(&key) { k || entry_id.is_none() } else { return false };
         let (_, p, q) = http::request_line_parts(request);
         let url = format!("{}{}{}", target.origin(), p, if q.is_empty() { String::new() } else { format!("?{q}") });
         let issue = Issue {
@@ -2285,14 +2556,17 @@ impl Checks {
             description: m.description.to_string(),
             remediation: m.remediation.to_string(),
             time: crate::engine::now_ms(),
-            entry_id: None,
+            entry_id,
+            addresses: 1,
+            more: false,
             target: target.clone(),
         };
-        self.add_issue(app, IssueData { issue, request: request.to_vec(), response: response.map(|r| r.to_vec()) }, dedupe)
+        let evidence = keep.then(|| (Arc::new(request.to_vec()), response.map(|r| Arc::new(r.to_vec()))));
+        self.add_finding(app, issue, evidence, key)
     }
 
     /// Passive CSP evaluation on an HTML response (native passive check "native-csp").
-    fn csp_check(&self, app: &AppHandle, target: &Target, request: &[u8], response: &[u8]) {
+    fn csp_check(&self, app: &AppHandle, entry_id: u64, target: &Target, request: &[u8], response: &[u8]) {
         let head = Head::parse(&response[..http::split_head(response)]);
         if !head.get("content-type").unwrap_or("").to_ascii_lowercase().contains("text/html") {
             return;
@@ -2302,11 +2576,12 @@ impl Checks {
             None => return,
         };
         let (_, path, _) = http::request_line_parts(request);
-        let dedupe = format!("p|native-csp|{}{}", target.origin(), path);
+        // pages with the same weaknesses are one issue
+        let key = |what: &str| Key::passive(format!("p|native-csp|{}|{what}", target.origin()), &path);
         match head.get("content-security-policy") {
             None => {
                 let detail = "This HTML response has no Content-Security-Policy header, so the browser places no restriction on where scripts, styles, frames or objects load from. A strict CSP is a key defence-in-depth control against XSS and clickjacking.".to_string();
-                self.report_native(app, meta, Severity::Low, Confidence::Firm, target, request, Some(response), None, detail, dedupe);
+                self.report_native(app, Some(entry_id), meta, Severity::Low, Confidence::Firm, target, request, Some(response), None, detail, key("none"));
             }
             Some(policy) => {
                 let (sev, findings) = evaluate_csp(policy);
@@ -2314,14 +2589,14 @@ impl Checks {
                     return;
                 }
                 let detail = format!("The Content-Security-Policy on this response has weaknesses that reduce its protection:\n\n• {}\n\nPolicy: {}", findings.join("\n• "), policy);
-                self.report_native(app, meta, sev.max(Severity::Low), Confidence::Firm, target, request, Some(response), None, detail, dedupe);
+                self.report_native(app, Some(entry_id), meta, sev.max(Severity::Low), Confidence::Firm, target, request, Some(response), None, detail, key(&findings.join("|")));
             }
         }
     }
 
     /// Passive: flag outdated / end-of-life component versions disclosed in headers or markup,
     /// against the bundled offline list. No internet needed.
-    fn outdated_check(&self, app: &AppHandle, target: &Target, request: &[u8], response: &[u8]) {
+    fn outdated_check(&self, app: &AppHandle, entry_id: u64, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
         let meta = match NATIVE.iter().find(|m| m.id == "native-outdated-component") {
             Some(m) => m,
             None => return,
@@ -2330,40 +2605,40 @@ impl Checks {
         let head_txt = String::from_utf8_lossy(&response[..head_end]);
         let ctype = Head::parse(&response[..head_end]).get("content-type").unwrap_or("").to_ascii_lowercase();
         let want_body = ctype.contains("html") || ctype.contains("javascript");
-        let body = if want_body { decoded_body(response) } else { String::new() };
+        let body = if want_body { body.get(4 << 20) } else { "" };
         let (_, path, _) = http::request_line_parts(request);
         for (rule, re) in outdated_rules() {
             if rule.body && !want_body {
                 continue;
             }
-            let hay: &str = if rule.body { &body } else { &head_txt };
+            let hay: &str = if rule.body { body } else { &head_txt };
             if let Some(m0) = re.find(hay) {
                 let detail = format!("{}\n\nSeen: {}", rule.note, m0.as_str().trim());
-                let dedupe = format!("p|native-outdated|{}|{}", target.origin(), rule.id);
-                let _ = self.report_native(app, meta, rule.sev, Confidence::Tentative, target, request, Some(response), Some(rule.id.to_string()), detail, dedupe);
+                let key = Key::passive(format!("p|native-outdated|{}|{}", target.origin(), rule.id), &path);
+                let _ = self.report_native(app, Some(entry_id), meta, rule.sev, Confidence::Tentative, target, request, Some(response), Some(rule.id.to_string()), detail, key);
             }
         }
-        let _ = path;
     }
 
     /// Passive: weaknesses of JWTs seen anywhere in the exchange (native "native-jwt").
     /// One issue per origin and kind of weakness, so a token sent on every request is reported once.
-    fn jwt_check(&self, app: &AppHandle, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
+    fn jwt_check(&self, app: &AppHandle, entry_id: u64, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
         let Some(meta) = NATIVE.iter().find(|m| m.id == "native-jwt") else { return };
         let now = (crate::engine::now_ms() / 1000) as i64;
+        let (_, path, _) = http::request_line_parts(request);
         for (seen, tok) in jwts_in(request, response, body) {
             let alg = tok.split('.').next().and_then(b64url_json).and_then(|h| h["alg"].as_str().map(String::from)).unwrap_or_else(|| "?".into());
             let short: String = tok.chars().take(24).collect();
             for (kind, sev, conf, msg) in jwt_findings(&tok, now) {
                 let detail = format!("{msg}\n\nSeen in: {seen}\nAlgorithm: {alg}\nToken: {short}… (open it on the JWT page to decode or edit)");
-                let dedupe = format!("p|native-jwt|{}|{kind}", target.origin());
-                let _ = self.report_native(app, meta, sev, conf, target, request, Some(response), Some(seen.clone()), detail, dedupe);
+                let key = Key::passive(format!("p|native-jwt|{}|{kind}", target.origin()), &path);
+                let _ = self.report_native(app, Some(entry_id), meta, sev, conf, target, request, Some(response), Some(seen.clone()), detail, key);
             }
         }
     }
 
     /// Passive: payment card numbers (Luhn + network prefix/length) in text responses.
-    fn card_check(&self, app: &AppHandle, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
+    fn card_check(&self, app: &AppHandle, entry_id: u64, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
         let ct = resp_header(response, "content-type").unwrap_or_default().to_ascii_lowercase();
         if !["json", "html", "xml", "text/plain", "csv"].iter().any(|t| ct.contains(t)) {
             return;
@@ -2378,20 +2653,21 @@ impl Checks {
         let (_, path, _) = http::request_line_parts(request);
         if !real.is_empty() {
             let detail = format!("The response contains {} number(s) that pass the card checksum and match a card network's prefix and length:\n\n• {}\n\nConfirm they are real card numbers (not order or account ids that happen to validate) — full card numbers should never reach a client.", real.len(), real.join("\n• "));
-            let _ = self.report_native(app, meta, Severity::Medium, Confidence::Tentative, target, request, Some(response), None, detail, format!("p|native-card|{}{}", target.origin(), path));
+            let _ = self.report_native(app, Some(entry_id), meta, Severity::Medium, Confidence::Tentative, target, request, Some(response), None, detail, Key::passive(format!("p|native-card|{}", target.origin()), &path));
         } else {
             let detail = format!("The response contains published test card numbers:\n\n• {}\n\nHarmless in themselves, but they show a test / sandbox payment configuration — check this isn't production.", test.join("\n• "));
-            let _ = self.report_native(app, meta, Severity::Info, Confidence::Firm, target, request, Some(response), None, detail, format!("p|native-card-test|{}", target.origin()));
+            let _ = self.report_native(app, Some(entry_id), meta, Severity::Info, Confidence::Firm, target, request, Some(response), None, detail, Key::passive(format!("p|native-card-test|{}", target.origin()), &path));
         }
     }
 
     /// Passive: external scripts loaded without Subresource Integrity (one issue per origin + script host).
-    fn script_sri_check(&self, app: &AppHandle, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
+    fn script_sri_check(&self, app: &AppHandle, entry_id: u64, target: &Target, request: &[u8], response: &[u8], body: &LazyBody) {
         let ct = resp_header(response, "content-type").unwrap_or_default().to_ascii_lowercase();
         if !ct.contains("text/html") {
             return;
         }
         let Some(meta) = NATIVE.iter().find(|m| m.id == "native-third-party-scripts") else { return };
+        let (_, path, _) = http::request_line_parts(request);
         for (host, url, dynamic) in third_party_scripts(&target.host, body.get(2 << 20)) {
             let (sev, note) = if dynamic {
                 (Severity::Info, "\n\nThis is a tag manager / analytics / payment loader whose code changes on purpose, so SRI can't be used — make sure you trust the vendor and restrict it with a CSP.")
@@ -2399,8 +2675,8 @@ impl Checks {
                 (Severity::Low, "\n\nAdd integrity=\"sha384-…\" crossorigin=\"anonymous\", or self-host the file.")
             };
             let detail = format!("The page loads a script from {host} without an integrity attribute:\n\n{url}{note}");
-            let dedupe = format!("p|native-3p-script|{}|{host}", target.origin());
-            let _ = self.report_native(app, meta, sev, Confidence::Firm, target, request, Some(response), Some(host), detail, dedupe);
+            let key = Key::passive(format!("p|native-3p-script|{}|{host}", target.origin()), &path);
+            let _ = self.report_native(app, Some(entry_id), meta, sev, Confidence::Firm, target, request, Some(response), Some(host), detail, key);
         }
     }
 
@@ -2460,7 +2736,7 @@ impl Checks {
                 let catch_all = nope_status == status && (len - nope_len).abs() <= (nope_len / 20).max(32);
                 if (200..300).contains(&status) && len > 0 && !catch_all && !is_html {
                     let detail = format!("A backup or temporary copy of {path} downloaded from {bpath} (HTTP {status}, {len} bytes). Backup and editor-swap files often contain source code, credentials or configuration. (A made-up sibling returned HTTP {nope_status}.)");
-                    if self.report_native(app, m, Severity::Medium, Confidence::Tentative, target, &raw, Some(ex.response.as_slice()), Some(bpath.clone()), detail, format!("native|{}|{}{}|{}", m.id, target.origin(), path, suf)) {
+                    if self.report_native(app, None, m, Severity::Medium, Confidence::Tentative, target, &raw, Some(ex.response.as_slice()), Some(bpath.clone()), detail, format!("native|{}|{}{}|{}", m.id, target.origin(), path, suf)) {
                         *found += 1;
                     }
                 }
@@ -2519,7 +2795,7 @@ impl Checks {
                             "The parameter “{name}” is not in the original request, but adding it to the query string made its value appear in the response — a hidden, reflected parameter. These are common injection points (XSS, SSRF, open redirect){}.",
                             if cacheable { ", and the response looks cacheable, so this may also enable web cache poisoning" } else { "" }
                         );
-                        if self.report_native(app, m, Severity::Medium, Confidence::Firm, target, &raw, Some(ex.response.as_slice()), Some(format!("{name} (query)")), detail, format!("native|{}|refl|{base_key}|{name}", m.id)) {
+                        if self.report_native(app, None, m, Severity::Medium, Confidence::Firm, target, &raw, Some(ex.response.as_slice()), Some(format!("{name} (query)")), detail, format!("native|{}|refl|{base_key}|{name}", m.id)) {
                             *found += 1;
                         }
                     }
@@ -2544,12 +2820,12 @@ impl Checks {
                 let len = decoded_body(&ex.response).len() as i64;
                 if base_status != 0 && status != base_status {
                     let detail = format!("Adding the parameter “{name}” changed the response status from {base_status} to {status}. The application appears to act on this hidden parameter.");
-                    if self.report_native(app, m, Severity::Low, Confidence::Firm, target, &raw, Some(ex.response.as_slice()), Some(format!("{name} (query)")), detail, format!("native|{}|beh|{base_key}|{name}", m.id)) {
+                    if self.report_native(app, None, m, Severity::Low, Confidence::Firm, target, &raw, Some(ex.response.as_slice()), Some(format!("{name} (query)")), detail, format!("native|{}|beh|{base_key}|{name}", m.id)) {
                         *found += 1;
                     }
                 } else if base_len > 0 && (len - base_len).abs() > (base_len / 3).max(256) {
                     let detail = format!("Adding the parameter “{name}” changed the response size from {base_len} to {len} bytes, so the application may act on this hidden parameter. Confirm manually (dynamic pages vary on their own).");
-                    if self.report_native(app, m, Severity::Info, Confidence::Tentative, target, &raw, Some(ex.response.as_slice()), Some(format!("{name} (query)")), detail, format!("native|{}|beh|{base_key}|{name}", m.id)) {
+                    if self.report_native(app, None, m, Severity::Info, Confidence::Tentative, target, &raw, Some(ex.response.as_slice()), Some(format!("{name} (query)")), detail, format!("native|{}|beh|{base_key}|{name}", m.id)) {
                         *found += 1;
                     }
                 }
@@ -2594,12 +2870,12 @@ impl Checks {
                         "The request header “{name}” is reflected into {place}{}. Attacker-controllable request headers reflected into responses enable host-header attacks, open redirects, SSRF and cache poisoning.",
                         if cacheable { ", and the response looks cacheable (web cache poisoning risk)" } else { "" }
                     );
-                    if self.report_native(app, m, sev, Confidence::Firm, target, &raw, Some(ex.response.as_slice()), Some((*name).to_string()), detail, format!("native|{}|refl|{base_key}|{name}", m.id)) {
+                    if self.report_native(app, None, m, sev, Confidence::Firm, target, &raw, Some(ex.response.as_slice()), Some((*name).to_string()), detail, format!("native|{}|refl|{base_key}|{name}", m.id)) {
                         *found += 1;
                     }
                 } else if base_status != 0 && status != base_status {
                     let detail = format!("Setting the request header “{name}” changed the response status from {base_status} to {status}, so the application (or an upstream cache/proxy) acts on this header.");
-                    if self.report_native(app, m, Severity::Low, Confidence::Tentative, target, &raw, Some(ex.response.as_slice()), Some((*name).to_string()), detail, format!("native|{}|beh|{base_key}|{name}", m.id)) {
+                    if self.report_native(app, None, m, Severity::Low, Confidence::Tentative, target, &raw, Some(ex.response.as_slice()), Some((*name).to_string()), detail, format!("native|{}|beh|{base_key}|{name}", m.id)) {
                         *found += 1;
                     }
                 }
@@ -2668,7 +2944,7 @@ impl Checks {
                         t1.as_secs_f64(),
                         tc.as_millis()
                     );
-                    if self.report_native(app, m, Severity::High, Confidence::Tentative, target, payload, None, None, detail, format!("native|{}|{label}|{base_key}", m.id)) {
+                    if self.report_native(app, None, m, Severity::High, Confidence::Tentative, target, payload, None, None, detail, format!("native|{}|{label}|{base_key}", m.id)) {
                         *found += 1;
                     }
                 }
@@ -2692,7 +2968,7 @@ impl Checks {
                         t1.as_secs_f64(),
                         tc.as_millis()
                     );
-                    if self.report_native(app, m, Severity::High, Confidence::Tentative, target, h2.as_bytes(), None, None, detail, format!("native|{}|H2.TE|{base_key}", m.id)) {
+                    if self.report_native(app, None, m, Severity::High, Confidence::Tentative, target, h2.as_bytes(), None, None, detail, format!("native|{}|H2.TE|{base_key}", m.id)) {
                         *found += 1;
                     }
                 }

@@ -34,7 +34,11 @@ pub async fn project_list(eng: Eng<'_>, uri: Option<String>) -> Res<ProjectList>
     }
     let result = async {
         let client = eng.mongo_client(&uri).await?;
-        project::list(&client).await
+        let mut list = project::list(&client).await?;
+        for p in &mut list {
+            p.open_port = crate::instances::holding(&eng.data_dir, &uri, &p.db).map(|i| i.port);
+        }
+        Ok::<_, anyhow::Error>(list)
     }
     .await;
     Ok(match result {
@@ -60,12 +64,46 @@ pub async fn project_temp(eng: Eng<'_>, lic: Lic<'_>) -> Res<ProjectInfo> {
     Ok(eng.inner().open_temporary())
 }
 
+fn label(name: String, client: Option<String>, color: Option<String>) -> project::Label {
+    project::Label { name, client: client.unwrap_or_default(), color: color.unwrap_or_default() }
+}
+
+/// Renames a saved project, or changes its client or colour.
 #[tauri::command]
-pub async fn project_create(eng: Eng<'_>, lic: Lic<'_>, uri: String, name: String) -> Res<ProjectInfo> {
+pub async fn project_edit(eng: Eng<'_>, uri: String, db: String, label: project::Label) -> Res<()> {
+    crate::license::require_projects(&uri)?;
+    eng.edit_project(&uri, &db, &label).await.map_err(|e| format!("{e:#}"))
+}
+
+/// The privacy screen went on or off: window titles and desktop notifications follow, and the
+/// other windows (intercept bar, attack windows) are told.
+#[tauri::command]
+pub async fn privacy_set(eng: Eng<'_>, on: bool) -> Res<()> {
+    if crate::notify::set_private(on) != on {
+        eng.window_title();
+        let _ = tauri::Emitter::emit(&eng.app, "privacy:changed", on);
+    }
+    Ok(())
+}
+
+/// Starts the practice shop of the guided first run on this computer; returns its address.
+#[tauri::command]
+pub async fn practice_start() -> Res<String> {
+    crate::practice::start().await
+}
+
+#[tauri::command]
+pub async fn practice_stop() -> Res<()> {
+    crate::practice::stop();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn project_create(eng: Eng<'_>, lic: Lic<'_>, uri: String, name: String, client: Option<String>, color: Option<String>) -> Res<ProjectInfo> {
     crate::guard!();
     crate::license::require_projects(&uri)?;
     gate(&lic)?;
-    eng.inner().create_mongo(&uri, &name).await.map_err(|e| format!("{e:#}"))
+    eng.inner().create_mongo(&uri, &label(name, client, color)).await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -103,6 +141,26 @@ pub async fn window_new() -> Res<()> {
 #[tauri::command]
 pub async fn window_focus(pid: u32) -> Res<bool> {
     Ok(crate::instances::focus(pid))
+}
+
+/// Never touched: links, buttons and forms on visited pages, compared with the requests in History.
+#[tauri::command]
+pub async fn untouched_view(eng: Eng<'_>, in_scope_only: bool) -> Res<crate::untouched::View> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::untouched::build(&e, in_scope_only)).await.map_err(err)
+}
+
+/// Ticks rows off: "done" | "ignored" | "" (automatic again).
+#[tauri::command]
+pub async fn untouched_mark(eng: Eng<'_>, ids: Vec<String>, status: String) -> Res<()> {
+    crate::untouched::mark(eng.inner(), &ids, &status)
+}
+
+/// The request the browser would send for a row.
+#[tauri::command]
+pub async fn untouched_request(eng: Eng<'_>, id: String, url: Option<String>) -> Res<crate::untouched::Built> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::untouched::request(&e, &id, url.as_deref())).await.map_err(err)?
 }
 
 /// The coverage map: endpoints with their status, per host and overall.
@@ -187,9 +245,9 @@ pub async fn journal_preview(eng: Eng<'_>, file: String) -> Res<crate::journal::
 }
 
 #[tauri::command]
-pub async fn project_save_as(eng: Eng<'_>, uri: String, name: String) -> Res<ProjectInfo> {
+pub async fn project_save_as(eng: Eng<'_>, uri: String, name: String, client: Option<String>, color: Option<String>) -> Res<ProjectInfo> {
     crate::license::require_projects(&uri)?;
-    eng.inner().save_as_mongo(&uri, &name).await.map_err(|e| format!("{e:#}"))
+    eng.inner().save_as_mongo(&uri, &label(name, client, color)).await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -708,8 +766,21 @@ pub async fn checks_delete(eng: Eng<'_>, file: String) -> Res<()> {
 
 #[tauri::command]
 pub async fn checks_set_enabled(eng: Eng<'_>, id: String, enabled: bool) -> Res<()> {
-    eng.checks.set_enabled(&id, enabled);
+    eng.checks.set_enabled(&[id], enabled);
     Ok(())
+}
+
+/// Turns several checks (a category) on or off.
+#[tauri::command]
+pub async fn checks_set_many(eng: Eng<'_>, ids: Vec<String>, enabled: bool) -> Res<()> {
+    eng.checks.set_enabled(&ids, enabled);
+    Ok(())
+}
+
+/// A built-in pack check as YAML, to read or to copy.
+#[tauri::command]
+pub async fn checks_source(eng: Eng<'_>, id: String) -> Res<String> {
+    eng.checks.pack_source(&id).ok_or_else(|| "That check no longer exists".into())
 }
 
 /// Enable (or disable) every check at once — the Audit cockpit's master toggle.
@@ -897,18 +968,41 @@ pub async fn issues_list(eng: Eng<'_>) -> Res<Vec<crate::checks::Issue>> {
 
 #[tauri::command]
 pub async fn issue_get(eng: Eng<'_>, id: u64) -> Res<Option<crate::checks::IssueView>> {
-    Ok(eng.checks.issue(id))
+    let Some((_, row, _)) = eng.checks.issue_at(id) else { return Ok(None) };
+    Ok(eng.issue_raw(id).map(|(issue, req, resp)| crate::checks::IssueView { issue, row, request: http::view(&req), response: resp.map(|r| http::view(&r)) }))
+}
+
+/// Every address of one issue.
+#[tauri::command]
+pub async fn issue_places(eng: Eng<'_>, id: u64) -> Res<Vec<crate::findings::PlaceRow>> {
+    Ok(eng.checks.issue_places(id))
+}
+
+/// Issues with an address, insertion point or report that contains the text.
+#[tauri::command]
+pub async fn issues_search(eng: Eng<'_>, q: String) -> Res<Vec<u64>> {
+    Ok(eng.checks.search_issues(&q))
+}
+
+/// Removes single addresses from their issues.
+#[tauri::command]
+pub async fn issue_places_delete(eng: Eng<'_>, ids: Vec<u64>) -> Res<()> {
+    eng.checks.delete_places(&eng.app, &ids);
+    eng.persist_issues();
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn issues_delete(eng: Eng<'_>, ids: Vec<u64>) -> Res<()> {
     eng.checks.delete_issues(&ids);
+    eng.persist_issues();
     Ok(())
 }
 
 #[tauri::command]
 pub async fn issues_clear(eng: Eng<'_>) -> Res<()> {
     eng.checks.clear_issues();
+    eng.persist_issues();
     Ok(())
 }
 
@@ -1576,7 +1670,7 @@ pub async fn assistant_approve(eng: Eng<'_>, run: u64, id: String, decision: Str
 pub async fn assistant_draft_check(eng: Eng<'_>, issue_id: Option<u64>, history_id: Option<u64>, title: Option<String>, detail: Option<String>, hint: Option<String>) -> Res<crate::assistant::DraftCheck> {
     crate::license::require(crate::license::Feature::Assistant)?;
     let ev = if let Some(id) = issue_id {
-        let (i, request, response) = eng.checks.issue_raw(id).ok_or("That issue no longer exists")?;
+        let (i, request, response) = eng.issue_raw(id).ok_or("That issue no longer exists")?;
         crate::assistant::Evidence {
             title: i.name,
             severity: serde_json::to_value(i.severity).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
@@ -3031,7 +3125,7 @@ pub async fn snapshot_capture(eng: Eng<'_>, source: SnapSource, opts: Option<cra
     let mut title = source.title.clone().unwrap_or_default();
     let mut entry_id = source.entry_id;
     let (target, request, mut response, mut time_ms) = if let Some(iid) = source.issue_id {
-        let (issue, req, resp) = eng.checks.issue_raw(iid).ok_or("That issue no longer exists")?;
+        let (issue, req, resp) = eng.issue_raw(iid).ok_or("That issue no longer exists")?;
         if title.is_empty() {
             title = issue.name.clone();
         }

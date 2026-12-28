@@ -302,6 +302,7 @@ pub fn start(data_dir: &Path, eng: Weak<Engine>, replaces: Option<PathBuf>) -> R
                         j.record(K_CLEAR, &[])
                     }
                     Op::Kv(k, v) => j.record(K_KV, &serde_json::to_vec(&(k, v)).unwrap_or_default()),
+                    Op::Issues(_) | Op::Stats(_) => Ok(Vec::new()), // saved projects only
                     Op::Flush(done) => {
                         flushes.push(done);
                         Ok(Vec::new())

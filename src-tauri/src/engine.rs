@@ -465,6 +465,9 @@ pub struct Engine {
     global_rules: Mutex<Vec<crate::rewrite::MatchRule>>,
     proxy_started: AtomicBool,
     last_db_error: Mutex<Option<Instant>>,
+    /// when something last happened in this project (ms), and up to where its numbers are saved
+    activity: AtomicU64,
+    stats_at: AtomicU64,
     mongo: tokio::sync::Mutex<Option<(String, mongodb::Client)>>,
 }
 
@@ -556,6 +559,8 @@ impl Engine {
             kv: Mutex::new(HashMap::new()),
             proxy_started: AtomicBool::new(false),
             last_db_error: Mutex::new(None),
+            activity: AtomicU64::new(0),
+            stats_at: AtomicU64::new(0),
             mongo: tokio::sync::Mutex::new(None),
         });
         oob.attach(app_for_oob, eng.checks.clone());
@@ -578,12 +583,17 @@ impl Engine {
     }
 
     /// Keeps history bodies out of RAM: every 2 s, older finished entries go to the disk cache
-    /// (in a loop while a big project's backlog is being worked through).
+    /// (in a loop while a big project's backlog is being worked through). A saved project's numbers
+    /// for the welcome screen are written along the way.
     fn spawn_spiller(self: &Arc<Self>) {
         let eng = Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
-            loop {
+            for tick in 0u64.. {
                 tokio::time::sleep(Duration::from_secs(2)).await;
+                if tick % 3 == 0 {
+                    let Some(e) = eng.upgrade() else { return };
+                    let _ = tauri::async_runtime::spawn_blocking(move || e.persist_stats()).await;
+                }
                 loop {
                     let Some(e) = eng.upgrade() else { return };
                     let n = tauri::async_runtime::spawn_blocking(move || e.spill_pass()).await.unwrap_or(0);
@@ -856,6 +866,7 @@ impl Engine {
                             error: None,
                         });
                         me.publish_instance();
+                        me.window_title(); // the port is part of it
                         crate::proxy::accept_loop(listener, me.clone()).await;
                         return;
                     }
@@ -916,6 +927,16 @@ impl Engine {
     }
 
     /// Runs `f` on an entry with its bodies (read back from the disk cache when needed).
+    /// The issue at one address with its raw exchange, from the issue itself or from History.
+    pub fn issue_raw(&self, id: u64) -> Option<(crate::checks::Issue, Vec<u8>, Option<Vec<u8>>)> {
+        let (issue, _, kept) = self.checks.issue_at(id)?;
+        let (req, resp) = match kept {
+            Some((q, r)) => (q.to_vec(), r.map(|r| r.to_vec())),
+            None => issue.entry_id.and_then(|e| self.with_entry(e, |e| (e.request.clone(), e.response.clone()))).unwrap_or_default(),
+        };
+        Some((issue, req, resp))
+    }
+
     pub fn with_entry<R>(&self, id: u64, f: impl FnOnce(&Entry) -> R) -> Option<R> {
         let h = self.history.read();
         let i = h.binary_search_by_key(&id, |e| e.id).ok()?;
@@ -1117,8 +1138,77 @@ impl Engine {
     // ---- projects --------------------------------------------------------
 
     fn persist(&self, op: Op) {
+        if !matches!(op, Op::Kv(..)) {
+            self.activity.store(now_ms(), Ordering::SeqCst);
+        }
         if let Some(tx) = self.persist.lock().as_ref() {
             let _ = tx.send(op);
+        }
+    }
+
+    /// Writes new, changed and deleted issues to a saved project.
+    pub fn persist_issues(&self) {
+        // under the lock: an issue of this project never ends up in the next one
+        let tx = self.persist.lock();
+        let c = self.checks.take_changes();
+        if let (false, Some(tx)) = (c.is_empty(), tx.as_ref()) {
+            self.activity.store(now_ms(), Ordering::SeqCst);
+            let _ = tx.send(Op::Issues(Box::new(c)));
+        }
+    }
+
+    /// The numbers the welcome screen shows for a saved project; written when something happened
+    /// since the last time.
+    pub fn persist_stats(&self) {
+        let at = self.activity.load(Ordering::SeqCst);
+        if self.project.read().kind != "mongo" || self.stats_at.swap(at, Ordering::SeqCst) == at {
+            return;
+        }
+        let mut hosts: HashMap<String, usize> = HashMap::new();
+        let requests = {
+            let h = self.history.read();
+            for e in h.iter() {
+                match hosts.get_mut(&e.target.host) {
+                    Some(n) => *n += 1,
+                    None => {
+                        hosts.insert(e.target.host.clone(), 1);
+                    }
+                }
+            }
+            h.len() as i64
+        };
+        let host = hosts.iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(h, _)| h.clone()).unwrap_or_default();
+        let stats = project::Stats { requests, hosts: hosts.len() as i64, host, issues: self.checks.tally(), activity_ms: at as i64 };
+        if let Some(tx) = self.persist.lock().as_ref() {
+            let _ = tx.send(Op::Stats(stats));
+        }
+    }
+
+    /// Changes the name, client or colour of a saved project (also the open one).
+    pub async fn edit_project(&self, uri: &str, db: &str, label: &project::Label) -> anyhow::Result<()> {
+        let client = self.mongo_client(uri).await?;
+        project::set_label(&client, db, label).await?;
+        let info = {
+            let mut p = self.project.write();
+            if p.db.as_deref() != Some(db) || p.uri.as_deref() != Some(uri.trim()) {
+                return Ok(());
+            }
+            (p.name, p.client, p.color) = (label.name.trim().into(), label.client.trim().into(), label.color.clone());
+            p.clone()
+        };
+        self.window_title();
+        self.publish_instance();
+        let _ = self.app.emit("project:label", &info);
+        Ok(())
+    }
+
+    /// The taskbar and Alt+Tab show this title; the port tells several windows apart.
+    pub fn window_title(&self) {
+        if let Some(w) = self.app.get_webview_window("main") {
+            let p = self.project();
+            let port = self.settings().listen_port;
+            let t = if p.kind == "none" { "Belchy".into() } else if crate::notify::private() { format!("Belchy · :{port}") } else { format!("Belchy — {} · :{port}", p.name) };
+            let _ = w.set_title(&t);
         }
     }
 
@@ -1146,7 +1236,7 @@ impl Engine {
             return None;
         }
         let requests = self.history.read().len();
-        let issues = self.checks.issues().len();
+        let issues = self.checks.issue_count();
         // settings-like keys are not work (temporary projects use the global scope / rules)
         const NOT_WORK: &[&str] = &["ai.usage", "ai.cache", "idor.cfg", "aiscan.config", "scope", "match_replace", "oob", "authz", "authmatrix"];
         let mut parts: Vec<String> = self.kv.lock().keys().filter(|k| !NOT_WORK.contains(&k.as_str())).cloned().collect();
@@ -1241,8 +1331,11 @@ impl Engine {
         info: ProjectInfo,
         entries: Option<Vec<Entry>>,
         kv: HashMap<String, String>,
+        issues: Option<project::SavedIssues>,
         persist: Option<mpsc::UnboundedSender<Op>>,
     ) -> ProjectInfo {
+        self.persist_issues();
+        self.persist_stats();
         // leaving a temporary project on purpose: its recovery journal and its trash go with it
         let old_journal = self.journal.lock().take();
         {
@@ -1298,16 +1391,23 @@ impl Engine {
         self.estate.load(kv.get("estate.runs"));
         self.urlx.load(kv.get("urlx.runs"));
         *self.kv.lock() = kv;
-        // dropping the previous sender lets the old writer finish its queue and stop
-        *self.persist.lock() = persist;
+        {
+            let mut tx = self.persist.lock();
+            match issues {
+                Some(i) => self.checks.load_issues(i, info.kind == "mongo"),
+                None => self.checks.keep_issues(),
+            }
+            // dropping the previous sender lets the old writer finish its queue and stop
+            *tx = persist;
+        }
         if let Some(p) = old_journal {
             std::thread::spawn(move || crate::journal::discard(&p));
         }
         *self.project.write() = info.clone();
-        if let Some(w) = self.app.get_webview_window("main") {
-            // the port tells the windows apart in the taskbar
-            let _ = w.set_title(&format!("Belchy — {} · :{}", info.name, self.settings().listen_port));
-        }
+        // nothing happened yet in the project just opened
+        let now = self.activity.load(Ordering::SeqCst);
+        self.stats_at.store(now, Ordering::SeqCst);
+        self.window_title();
         self.publish_instance();
         let _ = self.app.emit("project:changed", &info);
         if !self.proxy_started.swap(true, Ordering::SeqCst) {
@@ -1318,9 +1418,9 @@ impl Engine {
     }
 
     pub fn open_temporary(self: &Arc<Self>) -> ProjectInfo {
-        let info = ProjectInfo { kind: "temp".into(), name: "Temporary project".into(), db: None, uri: None };
+        let info = ProjectInfo { kind: "temp".into(), name: "Temporary project".into(), ..Default::default() };
         let (persist, path) = self.temp_journal(None);
-        let info = self.switch_project(info, Some(Vec::new()), HashMap::new(), persist);
+        let info = self.switch_project(info, Some(Vec::new()), HashMap::new(), Some(Default::default()), persist);
         *self.journal.lock() = path;
         info
     }
@@ -1343,8 +1443,8 @@ impl Engine {
     pub fn open_recovered(self: &Arc<Self>, file: &str) -> Result<ProjectInfo, String> {
         let (r, old) = crate::journal::recover(&self.data_dir, file)?;
         let when = chrono_like(r.started_ms);
-        let info = ProjectInfo { kind: "temp".into(), name: format!("Recovered project ({when})"), db: None, uri: None };
-        let info = self.switch_project(info, Some(r.entries), r.kv, None);
+        let info = ProjectInfo { kind: "temp".into(), name: format!("Recovered project ({when})"), ..Default::default() };
+        let info = self.switch_project(info, Some(r.entries), r.kv, Some(Default::default()), None);
         // a fresh journal with the recovered state; the crashed one is deleted once that is written
         let (persist, path) = self.temp_journal(Some(old.clone()));
         if persist.is_none() {
@@ -1375,22 +1475,22 @@ impl Engine {
         project::check_db_name(db_name)?;
         let client = self.mongo_client(uri).await?;
         let db = client.database(db_name);
-        let (name, entries, kv) = project::load(&db).await?;
+        let (label, entries, kv, issues) = project::load(&db).await?;
         let writer = project::spawn_writer(db, Arc::downgrade(self));
-        let info = ProjectInfo { kind: "mongo".into(), name, db: Some(db_name.into()), uri: Some(uri.trim().into()) };
-        Ok(self.switch_project(info, Some(entries), kv, Some(writer)))
+        let info = ProjectInfo { kind: "mongo".into(), name: label.name, client: label.client, color: label.color, db: Some(db_name.into()), uri: Some(uri.trim().into()) };
+        Ok(self.switch_project(info, Some(entries), kv, Some(issues), Some(writer)))
     }
 
-    pub async fn create_mongo(self: &Arc<Self>, uri: &str, name: &str) -> anyhow::Result<ProjectInfo> {
+    pub async fn create_mongo(self: &Arc<Self>, uri: &str, label: &project::Label) -> anyhow::Result<ProjectInfo> {
         let client = self.mongo_client(uri).await?;
-        let db_name = project::create(&client, name).await?;
+        let db_name = project::create(&client, label).await?;
         self.open_mongo(uri, &db_name).await
     }
 
     /// Saves the current (e.g. temporary) project into a new MongoDB project and switches to it.
-    pub async fn save_as_mongo(self: &Arc<Self>, uri: &str, name: &str) -> anyhow::Result<ProjectInfo> {
+    pub async fn save_as_mongo(self: &Arc<Self>, uri: &str, label: &project::Label) -> anyhow::Result<ProjectInfo> {
         let client = self.mongo_client(uri).await?;
-        let db_name = project::create(&client, name).await?;
+        let db_name = project::create(&client, label).await?;
         let db = client.database(&db_name);
         let mut kv = self.kv_all();
         kv.insert("scope".into(), serde_json::to_string(&self.settings().scope)?);
@@ -1414,12 +1514,18 @@ impl Engine {
         kv.insert("urlx.runs".into(), self.urlx.index_json());
         project::write_all(&db, self, &kv).await?;
         let writer = project::spawn_writer(db, Arc::downgrade(self));
-        let info = ProjectInfo { kind: "mongo".into(), name: name.trim().into(), db: Some(db_name), uri: Some(uri.trim().into()) };
-        Ok(self.switch_project(info, None, kv, Some(writer)))
+        let info = ProjectInfo { kind: "mongo".into(), name: label.name.trim().into(), client: label.client.trim().into(), color: label.color.clone(), db: Some(db_name), uri: Some(uri.trim().into()) };
+        let info = self.switch_project(info, None, kv, None, Some(writer));
+        self.activity.store(now_ms(), Ordering::SeqCst);
+        self.persist_issues();
+        self.persist_stats();
+        Ok(info)
     }
 
     /// Blocks until queued project writes are stored (used on exit).
     pub fn flush_blocking(&self, timeout: Duration) {
+        self.persist_issues();
+        self.persist_stats();
         let tx = self.persist.lock().clone();
         if let Some(tx) = tx {
             let (ack, mut rx) = oneshot::channel();

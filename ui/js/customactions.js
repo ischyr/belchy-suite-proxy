@@ -670,6 +670,8 @@ export function createActionsPanel({ tool, getCtx, applyRequest = null, tabs = n
   const key = `belchy.actions.${tool}.open`;
   let open = false;
   try { open = localStorage.getItem(key) === '1'; } catch { /* ignore */ }
+  let narrow = null; // while it is a drawer (sidePanels in inspector.js): closes the other one
+  let wideOpen = open;
   let running = null;
   let entries = [];
   let last = null; // { name, ms, state: 'ok'|'fail'|'error'|'running', phase }
@@ -820,7 +822,16 @@ export function createActionsPanel({ tool, getCtx, applyRequest = null, tabs = n
     isOpen: () => open,
     setOpen(v) {
       open = !!v;
-      try { localStorage.setItem(key, open ? '1' : '0'); } catch { /* ignore */ }
+      if (!narrow) try { localStorage.setItem(key, open ? '1' : '0'); } catch { /* ignore */ }
+      else if (open) narrow();
+      el.classList.toggle('closed', !open);
+      if (onToggle) onToggle(open);
+    },
+    /** On a narrow page the panel is a drawer over the content: closed until asked for, and not remembered. */
+    setNarrow(v, closeOthers) {
+      if (v) wideOpen = open;
+      open = v ? false : wideOpen;
+      narrow = v ? closeOthers : null;
       el.classList.toggle('closed', !open);
       if (onToggle) onToggle(open);
     },

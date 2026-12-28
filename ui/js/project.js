@@ -1,12 +1,16 @@
-// Burp-style project chooser: Temporary project / New project / Open existing project.
+// The welcome screen: recent projects with their client's colour, last activity, requests and open
+// issues; next to them a temporary project, a new one, and what a crash left behind.
 // Projects live in MongoDB, one database per project.
 import { invoke } from './api.js';
 import { state } from './store.js';
-import { h, toast, confirmDialog, copyText, modal, fmtBytes, statusClass } from './util.js';
-import { icon } from './icons.js';
+import { h, toast, confirmDialog, copyText, modal, contextMenu, fmtBytes, statusClass } from './util.js';
+import { icon, iconEl } from './icons.js';
 import { describeParts } from './closeguard.js';
+import { setPrivacy } from './privacy.js';
 
 const MONGO_HELP = 'docker run -d --name belchy-mongo -p 27017:27017 -v belchy-mongo-data:/data/db mongo:7';
+const COLORS = [['#e5533d', 'Red'], ['#e8833a', 'Orange'], ['#d9a514', 'Yellow'], ['#5fa83c', 'Green'], ['#1fa187', 'Teal'], ['#2f9fd0', 'Sky'], ['#4b74e0', 'Blue'], ['#8a63d8', 'Violet'], ['#c9559f', 'Pink'], ['#8a8f98', 'Grey']];
+const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
 function ago(ms) {
   if (!ms) return '';
@@ -14,52 +18,85 @@ function ago(ms) {
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
   if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(ms).toLocaleDateString();
+  if (s < 86400 * 7) { const d = Math.round(s / 86400); return `${d} day${d === 1 ? '' : 's'} ago`; }
+  return new Date(ms).toLocaleDateString([], { dateStyle: 'medium' });
+}
+
+/** The colour that marks a project: its own, or one derived from the client (or name). */
+export function colorOf(p) {
+  if (p.color) return p.color;
+  let n = 0;
+  for (const c of (p.client || p.name || '').toLowerCase()) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  return COLORS[n % (COLORS.length - 1)][0];
+}
+
+/** Name, client and colour. `known`: projects whose clients (and colours) are offered. */
+function labelForm(label, known, onEnter) {
+  const name = h('input', { class: 'input', placeholder: 'e.g. ACME web app pentest', spellcheck: 'false', value: label.name || '' });
+  const client = h('input', { class: 'input', placeholder: 'Optional', spellcheck: 'false', value: label.client || '', list: 'pc-clients' });
+  const clients = h('datalist', { id: 'pc-clients' });
+  let color = label.color || '';
+  let picked = !!color; // chosen by hand: typing a client name doesn't change it any more
+  const swatches = h('div', { class: 'pc-colors', role: 'radiogroup', 'aria-label': 'Colour' }, COLORS.map(([c, n]) => h('button', { class: 'pc-color', type: 'button', role: 'radio', title: n, 'aria-label': n, 'data-c': c, style: { '--c': c }, onclick: () => { color = c; picked = true; mark(); } })));
+  const value = () => ({ name: name.value.trim(), client: client.value.trim(), color });
+  const mark = () => {
+    const c = colorOf(value());
+    for (const b of swatches.children) { b.classList.toggle('on', b.dataset.c === c); b.setAttribute('aria-checked', String(b.dataset.c === c)); }
+  };
+  const same = (a) => a.client && a.client.toLowerCase() === client.value.trim().toLowerCase();
+  client.addEventListener('input', () => { if (!picked) color = known().find(same)?.color || ''; mark(); });
+  name.addEventListener('input', mark);
+  for (const i of [name, client]) i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onEnter(); } });
+  mark();
+  const row = (l, ...x) => h('div', { class: 'pc-frow' }, h('span', { class: 'label pc-label' }, l), ...x);
+  return {
+    name,
+    value: () => ({ ...value(), color: colorOf(value()) }),
+    offer: () => clients.replaceChildren(...[...new Set(known().map((p) => p.client).filter(Boolean))].map((c) => h('option', { value: c }))),
+    el: h('div', { class: 'pc-fields' }, row('Name', name), row('Client', client, clients), row('Colour', swatches)),
+  };
+}
+
+/** Changes the name, client or colour of a saved project; `done` runs once it is stored. */
+export function editProject(p, uri, { known = () => [], done = () => {} } = {}) {
+  const ok = async () => {
+    const v = form.value();
+    if (!v.name) return toast('Enter a project name', 'warn');
+    try {
+      await invoke('project_edit', { uri, db: p.db, label: v });
+      close();
+      done();
+    } catch (e) { toast(String(e), 'error', 8000); }
+  };
+  const form = labelForm(p, known, ok);
+  form.offer();
+  const close = modal({ title: 'Name, client and colour', width: 520, body: form.el, actions: [{ label: 'Cancel', action: (c) => c() }, { label: 'Save', cls: 'primary', action: ok }] });
+  setTimeout(() => form.name.focus(), 40);
 }
 
 /**
- * Shows the chooser. Resolves with the activated ProjectInfo, or null when cancelled.
- * opts.cancellable: false at startup (a project must be chosen).
+ * Shows the welcome screen. Resolves with the activated ProjectInfo ({ guide: true } added when the
+ * guided first run was asked for), or null when cancelled.
+ * opts.cancellable: false at startup (a project must be chosen). opts.firstRun: offer the guide.
  */
-export function chooseProject({ cancellable = false } = {}) {
+export function chooseProject({ cancellable = false, firstRun = false } = {}) {
   return new Promise((resolve) => {
     const current = state.project || { kind: 'none' };
-    let mode = 'temp';
     let list = { connected: false, projects: [], uri: '' };
-    let selectedDb = null;
+    let loading = true;
+    let selected = null; // db of the highlighted project
     let busy = false;
+    let filter = '';
 
-    const uriIn = h('input', { class: 'input mono', spellcheck: 'false', placeholder: 'mongodb://127.0.0.1:27017', style: { flex: '1' } });
-    const connectBtn = h('button', { class: 'btn', onclick: () => refresh(uriIn.value) }, 'Connect');
+    const uriIn = h('input', { class: 'input sm mono', spellcheck: 'false', placeholder: 'mongodb://127.0.0.1:27017' });
+    const connectBtn = h('button', { class: 'btn sm', onclick: () => refresh(uriIn.value) }, 'Connect');
     const connStatus = h('div', { class: 'conn-status' });
-    const nameIn = h('input', { class: 'input', placeholder: 'e.g. ACME web app pentest', spellcheck: 'false', style: { flex: '1' } });
-    const dbHint = h('div', { class: 'faint pc-hint' });
-    const copyHistory = h('input', { type: 'checkbox' });
-    copyHistory.checked = current.kind === 'temp' && state.rows.length > 0;
-    const copyRow = current.kind === 'temp' && cancellable
-      ? h('label', { class: 'pc-check' }, copyHistory, `Copy the current temporary project into it (${state.rows.length} requests, scope, Repeater tabs)`)
-      : null;
-    const table = h('div', { class: 'pc-table' });
-    const primary = h('button', { class: 'btn primary pc-primary', onclick: () => go() });
-    const cancel = cancellable ? h('button', { class: 'btn', onclick: () => close(null) }, 'Cancel') : null;
-
     uriIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); refresh(uriIn.value); } });
-    nameIn.addEventListener('input', () => {
-      const slug = nameIn.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
-      dbHint.textContent = slug ? `Stored in MongoDB database belchy_${slug}` : '';
-    });
 
-    const radio = (value, title, desc, body) => {
-      const input = h('input', { type: 'radio', name: 'pc-mode', value });
-      input.addEventListener('change', () => setMode(value));
-      const sec = h('div', { class: 'pc-section', 'data-mode': value },
-        h('label', { class: 'pc-radio' }, input, h('div', {}, h('div', { class: 'pc-title' }, title), h('div', { class: 'pc-desc' }, desc))),
-        body ? h('div', { class: 'pc-body' }, body) : null);
-      sec.addEventListener('mousedown', (e) => { if (!e.target.closest('input, button') && !sec.classList.contains('disabled')) setMode(value); });
-      return sec;
-    };
+    const others = () => list.projects.filter((p) => p.db !== current.db);
+    const shownProjects = () => others().filter((p) => !filter || [p.name, p.client, p.stats?.host, p.db].some((x) => (x || '').toLowerCase().includes(filter)));
 
-    // temporary projects a crashed run left behind (crash-recovery journal)
+    // ---- what a crash left behind
     const contents = (r) => describeParts(r.kv_keys);
     const recoverBox = h('div', { class: 'pc-recover', hidden: true });
     const fmtTime = (ms) => new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -133,7 +170,7 @@ export function chooseProject({ cancellable = false } = {}) {
         discardBtn, recoverBtn);
     }
 
-    const SHOWN = 3;
+    const SHOWN = 2;
     function renderRecoverBox() {
       recoverBox.textContent = '';
       recoverBox.hidden = !rec.length;
@@ -298,31 +335,140 @@ export function chooseProject({ cancellable = false } = {}) {
     }
     loadRecoverable();
 
-    const secTemp = radio('temp', 'Temporary project', 'Kept in memory and discarded when Belchy closes; an encrypted recovery copy protects it from crashes.');
-    const secNew = radio('new', 'New project', 'Create a project in MongoDB — history, scope, Repeater tabs and Intruder settings are saved automatically.',
-      h('div', { class: 'pc-fields' }, h('div', { class: 'row' }, h('span', { class: 'label pc-label' }, 'Name'), nameIn), dbHint, copyRow));
-    const secOpen = radio('open', 'Open existing project', 'Continue a project stored in MongoDB.', table);
+    // ---- a temporary or a new project
+    const start = h('button', { class: 'btn pc-primary' + (firstRun ? '' : ' primary'), onclick: () => go(() => invoke('project_temp'), start) }, cancellable ? 'Use a temporary project' : 'Start');
+    const secTemp = h('div', { class: 'pc-section', 'data-mode': 'temp' },
+      h('div', { class: 'pc-title' }, 'Temporary project'),
+      h('div', { class: 'pc-desc' }, 'Kept in memory and discarded when Belchy closes. An encrypted recovery copy protects it from crashes.'),
+      start);
 
-    const card = h(
-      'div',
-      { class: 'pc-card' },
+    const copyHistory = h('input', { type: 'checkbox' });
+    copyHistory.checked = current.kind === 'temp' && state.rows.length > 0;
+    const copyRow = current.kind === 'temp' && cancellable
+      ? h('label', { class: 'pc-check' }, copyHistory, `Take the current temporary project along (${state.rows.length.toLocaleString()} requests, issues, scope, Repeater tabs)`)
+      : null;
+    const create = h('button', { class: 'btn', onclick: () => createProject() }, 'Create project');
+    const form = labelForm({}, () => list.projects, () => createProject());
+    const secNew = h('div', { class: 'pc-section', 'data-mode': 'new' },
+      h('div', { class: 'pc-title' }, 'New project'),
+      h('div', { class: 'pc-desc' }, 'Saved as you work: history, issues, scope, Repeater tabs and everything else.'),
+      form.el, copyRow, create);
+
+    function createProject() {
+      const v = form.value();
+      if (!list.connected) return toast('Connect to MongoDB first', 'warn');
+      if (!v.name) { toast('Enter a project name', 'warn'); form.name.focus(); return; }
+      go(() => invoke(copyRow && copyHistory.checked ? 'project_save_as' : 'project_create', { uri: list.uri, ...v }), create);
+    }
+
+    // ---- recent projects
+    const count = h('span', { class: 'faint pc-count' });
+    const search = h('input', { class: 'input sm pc-search', placeholder: 'Find a project or client', spellcheck: 'false', hidden: true });
+    search.addEventListener('input', () => { filter = search.value.trim().toLowerCase(); selected = shownProjects()[0]?.db || null; renderList(); });
+    const table = h('div', { class: 'pc-list', tabindex: '0', role: 'listbox', 'aria-label': 'Recent projects' });
+
+    const open = (p) => {
+      if (p.open_port) return toast(`“${p.name}” is open in another Belchy window (port ${p.open_port})`, 'info', 5000);
+      selected = p.db;
+      renderList();
+      go(() => invoke('project_open', { uri: list.uri, db: p.db }), table);
+    };
+
+    async function remove(p) {
+      const ok = await confirmDialog('Delete project?', `“${p.name}” (${p.db}) and its ${p.items.toLocaleString()} saved requests will be permanently deleted from MongoDB.`, { ok: 'Delete', danger: true });
+      if (!ok) return;
+      try {
+        await invoke('project_delete', { uri: list.uri, db: p.db });
+        toast(`Deleted ${p.name}`, 'ok');
+        if (selected === p.db) selected = null;
+        refresh(list.uri);
+      } catch (err) { toast(String(err), 'error'); }
+    }
+
+    const edit = (p) => editProject(p, list.uri, { known: () => list.projects, done: () => refresh(list.uri) });
+    const menu = (p, x, y) => contextMenu(x, y, [
+      { label: 'Open', action: () => open(p) },
+      { label: 'Name, client and colour…', action: () => edit(p) },
+      { label: 'Copy the database name', action: () => copyText(p.db) },
+      { sep: true },
+      { label: 'Delete…', danger: true, disabled: !!p.open_port, action: () => remove(p) },
+    ]);
+
+    function issueChips(p) {
+      if (!p.stats) return h('span', { class: 'faint pc-noiss', title: 'Known after this project has been opened once with this version' }, 'issues not counted yet');
+      const n = p.stats.issues;
+      const chips = SEVERITIES.slice(0, 4).map((s, i) => (n[i] ? h('span', { class: `sev sev-${s} pc-sev`, title: `${n[i]} open ${s} issue${n[i] === 1 ? '' : 's'}` }, `${n[i].toLocaleString()} ${s}`) : null)).filter(Boolean);
+      if (chips.length) return chips;
+      return h('span', { class: 'faint pc-noiss' }, n[4] ? `${n[4].toLocaleString()} informational` : 'no open issues');
+    }
+
+    function projectRow(p) {
+      const more = h('button', { class: 'btn ghost sm icon pc-more', title: 'More', 'aria-label': 'More', html: icon('more') });
+      more.addEventListener('click', (e) => { e.stopPropagation(); const r = more.getBoundingClientRect(); menu(p, r.left, r.bottom + 4); });
+      const swatch = h('button', { class: 'pc-swatch', title: 'Change the colour, client or name', 'aria-label': 'Change the colour', onclick: (e) => { e.stopPropagation(); edit(p); } });
+      const hosts = p.stats?.host ? [h('span', { class: 'mono' }, p.stats.host), p.stats.hosts > 1 ? ` +${(p.stats.hosts - 1).toLocaleString()}` : ''] : null;
+      const el = h('div', { class: 'pc-proj' + (p.db === selected ? ' sel' : ''), role: 'option', 'aria-selected': String(p.db === selected), 'data-db': p.db, style: { '--c': colorOf(p) } },
+        swatch,
+        h('div', { class: 'pc-main' },
+          h('div', { class: 'pc-line' }, h('span', { class: 'pc-name' }, p.name), p.client ? h('span', { class: 'pc-client' }, p.client) : null, p.open_port ? h('span', { class: 'tag accent' }, `open · :${p.open_port}`) : null),
+          h('div', { class: 'pc-sub' }, h('span', { title: p.activity_ms ? new Date(p.activity_ms).toLocaleString() : '' }, ago(p.activity_ms) || 'never used'), h('span', {}, `${p.items.toLocaleString()} request${p.items === 1 ? '' : 's'}`), hosts ? h('span', { class: 'pc-host' }, hosts) : null)),
+        h('div', { class: 'pc-issues' }, issueChips(p)),
+        more);
+      el.addEventListener('click', () => open(p));
+      el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); menu(p, e.clientX, e.clientY); });
+      return el;
+    }
+
+    function renderList() {
+      const all = others();
+      const rows = shownProjects();
+      search.hidden = all.length < 6;
+      count.textContent = all.length ? String(all.length) : '';
+      if (rows.length) return table.replaceChildren(...rows.map(projectRow));
+      const say = (t, ...x) => table.replaceChildren(h('div', { class: 'pc-empty' }, h('div', { class: 'pc-empty-t' }, t), ...x));
+      if (loading) return say('Loading your projects…');
+      if (list.connected) return say(filter ? 'No project matches' : 'No saved projects yet', h('div', {}, filter ? 'Search looks at the name, client and main host.' : 'Create one on the right, or start with a temporary project and save it later.'));
+      say('Saved projects need MongoDB', h('div', {}, (list.error || '').split(/\n|: Kind: /)[0]),
+        h('div', { class: 'pc-help' }, 'Start the MongoDB service, or run it with Docker:'), h('code', { class: 'copyable pc-cmd', title: 'Click to copy', onclick: () => copyText(MONGO_HELP) }, MONGO_HELP),
+        h('div', {}, 'A temporary project works without it.'));
+    }
+
+    table.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const rows = shownProjects();
+      const i = rows.findIndex((p) => p.db === selected) + (e.key === 'ArrowDown' ? 1 : -1);
+      selected = rows[Math.max(0, Math.min(rows.length - 1, i))]?.db || null;
+      renderList();
+      table.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+    });
+
+    // ---- the screen
+    const guideBtn = cancellable ? null : h('button', { class: 'btn' + (firstRun ? ' primary' : ''), onclick: () => go(async () => ({ ...(await invoke('project_temp')), guide: true }), guideBtn) }, iconEl('flag'), firstRun ? 'Start the guide' : 'Guided first run');
+    const eye = h('button', { class: 'btn ghost icon', title: 'Privacy screen: blur client names and addresses (F8)', 'aria-label': 'Privacy screen', onclick: () => setPrivacy() }, iconEl('eyeoff'));
+    const card = h('div', { class: 'pc-card' },
       h('div', { class: 'pc-head' },
         h('span', { class: 'pc-logo', html: icon('logo') }),
-        h('div', {}, h('div', { class: 'pc-welcome' }, cancellable ? 'Switch project' : 'Welcome to Belchy'), h('div', { class: 'dim' }, 'Use the options below to create or open a project.'))),
-      h('div', { class: 'pc-conn' }, h('span', { class: 'label pc-label' }, 'MongoDB'), uriIn, connectBtn),
-      connStatus,
-      recoverBox,
-      secTemp,
-      secNew,
-      secOpen,
-      h('div', { class: 'pc-foot' }, current.kind !== 'none' ? h('span', { class: 'faint' }, `Current: ${current.name}`) : null, h('div', { class: 'spacer' }), cancel, primary),
-    );
+        h('div', {}, h('div', { class: 'pc-welcome' }, cancellable ? 'Switch project' : 'Welcome to Belchy'),
+          h('div', { class: 'dim' }, cancellable ? ['Open now: ', h('span', { class: current.kind === 'mongo' ? 'pc-client-now' : '' }, current.name)] : firstRun ? 'First time here? The guide takes you to your first changed request in about three minutes.' : 'Continue where you left off, or start something new.')),
+        h('div', { class: 'spacer' }), firstRun ? null : guideBtn, eye,
+        cancellable ? h('button', { class: 'btn', onclick: () => close(null) }, 'Cancel') : null),
+      h('div', { class: 'pc-cols' },
+        h('div', { class: 'pc-left' }, recoverBox, h('div', { class: 'pc-lhead' }, h('span', { class: 'pc-title' }, 'Recent projects'), count, h('div', { class: 'spacer' }), search), table),
+        h('div', { class: 'pc-right' },
+          firstRun ? h('div', { class: 'pc-section pc-guide' }, h('div', { class: 'pc-title' }, 'Guided first run'), h('div', { class: 'pc-desc' }, 'Proxy, certificate, browser, scope, and a request you catch and change yourself. Everything but the next click is blurred.'), guideBtn) : null,
+          secTemp, secNew)),
+      h('div', { class: 'pc-conn' }, connStatus, h('div', { class: 'spacer' }), uriIn, connectBtn));
     const overlay = h('div', { class: 'pc-overlay' + (cancellable ? ' modal-like' : '') }, card);
     overlay.addEventListener('mousedown', (e) => cancellable && e.target === overlay && close(null));
     const onKey = (e) => {
-      if (document.querySelector('#overlay-root .modal-overlay:not(.closing)')) return; // a dialog on top owns the keys
+      if (document.querySelector('#overlay-root .modal-overlay:not(.closing), .ctx:not(.closing)')) return; // what is on top owns the keys
       if (e.key === 'Escape' && cancellable) { e.stopPropagation(); close(null); }
-      if (e.key === 'Enter' && !e.target.closest('.pc-conn')) { e.preventDefault(); go(); }
+      if (e.key !== 'Enter' || e.target.closest?.('button, .pc-conn, .pc-fields')) return;
+      const p = shownProjects().find((x) => x.db === selected);
+      e.preventDefault();
+      if (p) open(p);
+      else if (!loading && !filter) start.click();
     };
     addEventListener('keydown', onKey, true);
     document.getElementById('overlay-root').append(overlay);
@@ -334,115 +480,47 @@ export function chooseProject({ cancellable = false } = {}) {
       resolve(result);
     }
 
-    function setMode(m) {
-      if ((m === 'new' || m === 'open') && !list.connected) return;
-      mode = m;
-      for (const sec of [secTemp, secNew, secOpen]) {
-        const on = sec.dataset.mode === m;
-        sec.classList.toggle('on', on);
-        sec.querySelector('input[type=radio]').checked = on;
-      }
-      primary.textContent = m === 'temp' ? (cancellable ? 'Use temporary project' : 'Start Belchy') : m === 'new' ? 'Create project' : 'Open project';
-      primary.disabled = m === 'open' && !selectedDb;
-      if (m === 'new') setTimeout(() => nameIn.focus(), 30);
-    }
-
-    function renderTable() {
-      table.textContent = '';
-      const rows = list.projects.filter((p) => p.db !== current.db);
-      if (!rows.length) {
-        table.append(h('div', { class: 'pc-empty faint' }, list.connected ? 'No other projects in this MongoDB yet.' : 'Connect to MongoDB to see your projects.'));
-        return;
-      }
-      table.append(h('div', { class: 'pc-tr pc-th' }, h('span', {}, 'Name'), h('span', {}, 'Database'), h('span', { class: 'num' }, 'Items'), h('span', {}, 'Last opened'), h('span', {})));
-      for (const p of rows) {
-        const del = h('button', { class: 'btn ghost sm icon', title: 'Delete project', html: icon('trash') });
-        del.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          const ok = await confirmDialog('Delete project?', `“${p.name}” (${p.db}) and its ${p.items} saved requests will be permanently deleted from MongoDB.`, { ok: 'Delete', danger: true });
-          if (!ok) return;
-          try {
-            await invoke('project_delete', { uri: list.uri, db: p.db });
-            toast(`Deleted ${p.name}`, 'ok');
-            if (selectedDb === p.db) selectedDb = null;
-            refresh(list.uri);
-          } catch (err) {
-            toast(String(err), 'error');
-          }
-        });
-        const tr = h('div', { class: 'pc-tr' + (p.db === selectedDb ? ' sel' : '') },
-          h('span', { class: 'pc-name' }, p.name), h('span', { class: 'mono faint' }, p.db), h('span', { class: 'num' }, p.items.toLocaleString()), h('span', { class: 'faint' }, ago(p.opened_ms)), del);
-        tr.addEventListener('click', () => { selectedDb = p.db; setMode('open'); renderTable(); });
-        tr.addEventListener('dblclick', () => { selectedDb = p.db; setMode('open'); go(); });
-        table.append(tr);
-      }
-    }
-
     function renderConn() {
-      connStatus.textContent = '';
-      if (list.connected) {
-        connStatus.append(h('span', { class: 'dot ok' }), `Connected · ${list.projects.length} project${list.projects.length === 1 ? '' : 's'}`);
-      } else {
-        connStatus.append(
-          h('span', { class: 'dot err' }),
-          h('div', {},
-            h('div', {}, 'Not connected — ', h('span', { class: 'faint' }, (list.error || '').split('\n')[0])),
-            h('div', { class: 'faint pc-help' }, 'Start the MongoDB service, or run it with Docker: ', h('code', { class: 'copyable', title: 'Click to copy', onclick: () => copyText(MONGO_HELP) }, MONGO_HELP))),
-        );
-      }
+      const n = list.projects.length;
+      connStatus.replaceChildren(h('span', { class: 'dot ' + (list.connected ? 'ok' : 'err') }), h('span', {}, list.connected ? `MongoDB connected · ${n} project${n === 1 ? '' : 's'}` : 'MongoDB not connected'));
       secNew.classList.toggle('disabled', !list.connected);
-      secOpen.classList.toggle('disabled', !list.connected);
+      for (const x of secNew.querySelectorAll('input, button')) x.disabled = !list.connected;
+      form.offer();
     }
 
     async function refresh(uri) {
       connectBtn.disabled = true;
-      connStatus.textContent = 'Connecting…';
+      connStatus.textContent = 'Connecting to MongoDB…';
       try {
         list = await invoke('project_list', { uri: uri || null });
       } catch (e) {
         list = { connected: false, error: String(e), projects: [], uri };
       }
+      loading = false;
       connectBtn.disabled = false;
       uriIn.value = list.uri;
+      if (!others().some((p) => p.db === selected)) selected = others()[0]?.db || null; // Enter reopens the last one
       renderConn();
-      if (!list.connected && mode !== 'temp') setMode('temp');
-      renderTable();
+      renderList();
     }
 
-    async function go() {
+    async function go(run, btn) {
       if (busy) return;
       busy = true;
-      primary.classList.add('busy');
+      card.classList.add('busy');
+      btn.classList.add('busy');
       try {
-        let info;
-        if (mode === 'temp') info = await invoke('project_temp');
-        else if (mode === 'new') {
-          if (!nameIn.value.trim()) { toast('Enter a project name', 'warn'); return; }
-          info = copyHistory.checked && copyRow
-            ? await invoke('project_save_as', { uri: list.uri, name: nameIn.value })
-            : await invoke('project_create', { uri: list.uri, name: nameIn.value });
-        } else {
-          if (!selectedDb) return;
-          info = await invoke('project_open', { uri: list.uri, db: selectedDb });
-        }
-        close(info);
+        close(await run());
       } catch (e) {
         toast(String(e), 'error', 8000);
       } finally {
         busy = false;
-        primary.classList.remove('busy');
+        card.classList.remove('busy');
+        btn.classList.remove('busy');
       }
     }
 
-    setMode('temp');
-    refresh(null).then(() => {
-      // reopening the last project is the most common choice
-      const recent = list.projects.find((p) => p.db !== current.db);
-      if (list.connected && recent && !cancellable) {
-        selectedDb = recent.db;
-        setMode('open');
-        renderTable();
-      }
-    });
+    renderList();
+    refresh(null).then(() => { if (!document.activeElement || document.activeElement === document.body) table.focus({ preventScroll: true }); });
   });
 }

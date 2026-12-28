@@ -1,0 +1,536 @@
+# What the page and its scripts do in the browser, and request values that come back in the page.
+@title Reflected input
+@tags xss, reflection
+@sev medium
+@conf tentative
+@desc {name}.
+@fix Encode values for the place they are written to: HTML text, attribute, script, URL and CSS each need their own encoding. A template engine with automatic encoding does most of it.
+@report Parameter: {{match}}
+= reflect-html | Markup from the request comes back unencoded | high | firm
+f reflect-html
+. A parameter with < and > is written into the page as it was sent. That is reflected cross-site scripting, unless something else stops it. Confirm with a harmless tag in Repeater.
++ <p>Results for <i>abc</i></p>
++q GET /search?q=%3Ci%3Eabc%3C%2Fi%3E
+-  <p>Results for &lt;i&gt;abc&lt;/i&gt;</p>
+-q GET /search?q=%3Ci%3Eabc%3C%2Fi%3E
+= reflect-quote-attribute | Quote from the request breaks out of an attribute | high | firm
+f reflect-quote-attribute
+. A parameter is written into an attribute with its quote intact. An attacker closes the attribute and adds an event handler.
++ <input name="q" value="ab"cd99">
++q GET /search?q=ab%22cd99
+-  <input name="q" value="ab&quot;cd99">
+-q GET /search?q=ab%22cd99
+= reflect-script | Request value inside a script block | medium
+f reflect-script
+. A parameter is written into JavaScript. HTML encoding doesn't protect here: try a quote, a backslash and </script>.
++ <script>var q = "zz-9917-q";</script>
++q GET /?q=zz-9917-q
+-  <p>zz-9917-q</p><script>var a=1</script>
+-q GET /?q=zz-9917-q
+= reflect-style | Request value inside a style block
+f reflect-style
+. A parameter is written into CSS. That allows loading addresses and reading parts of the page through selectors.
++ <style>body{color:zz-9917-q}</style>
++q GET /?c=zz-9917-q
+= reflect-comment | Request value inside an HTML comment | low
+f reflect-comment
+. A parameter is written into a comment. Try --> to leave it.
++ <!-- ref: zz-9917-q -->
++q GET /?ref=zz-9917-q
+= reflect-event | Request value inside an event handler | high
+f reflect-event
+. A parameter is written into an attribute that is run as JavaScript. The browser decodes HTML entities first, so &#39; closes the string.
++ <a onclick="go('zz-9917-q')">x</a>
++q GET /?id=zz-9917-q
+= reflect-link | Request value decides where a link points
+f reflect-link
+. A parameter is the start of a link's address. Try javascript:alert(1) and an address of another site.
+! Allow only http and https addresses, or only paths of your own site.
++ <a href="/next/page-7">Continue</a>
++q GET /?next=/next/page-7
+= reflect-source | Request value decides what the page loads | high
+f reflect-source
+. A parameter is the start of a src, data or action address: script, frame, object or form target. An attacker can point it at their own site.
+! Choose the address from a fixed list.
++ <iframe src="https://shop.example/w/12"></iframe>
++q GET /?u=https://shop.example/w/12
+= reflect-meta-refresh | Request value decides the target of a refresh
+f reflect-meta-refresh
+. A parameter is the address of a meta refresh: an open redirect.
+! Allow only paths of your own site.
++ <meta http-equiv="refresh" content="0;url=https://shop.example/n">
++q GET /?u=https://shop.example/n
+= reflect-unquoted | Request value in an attribute without quotes | high
+f reflect-unquoted
+. A parameter is written into an attribute that has no quotes. A space is enough to add another attribute, such as an event handler.
+! Put quotes around every attribute value, and encode it.
++ <input value=zz-9917-q>
++q GET /?q=zz-9917-q
+= reflect-template | Request value inside a client-side template | high
+f reflect-template
+. A parameter is written between {{ and }}. Angular or Vue evaluate it as an expression: script code without any tag.
+! Pass values as data to the template, never as template text.
++ <div ng-app>{{ zz-9917-q }}</div>
++q GET /?q=zz-9917-q
+= reflect-password | Password sent back in the answer | medium | firm
+f reflect-password
+. The password from the request is in the response. It then lies in the browser's cache and in logs, and every XSS can read it.
+! Leave password fields empty when the form is shown again.
++ <input type=password value="Hq9xLm2z">
++q POST /register
++b user=ana&password=Hq9xLm2z
+= reflect-user-agent | User-Agent printed in the page | low
+f reflect-user-agent
+. The browser's name is written into the page. If it is also stored (visitor lists, logs in an admin page), script in it runs there.
++ <p>Mozilla/5.0 (X11) Test/1</p>
++r User-Agent: Mozilla/5.0 (X11) Test/1
+= reflect-referer | Referer printed in the page | low
+f reflect-referer
+. The address the visitor came from is written into the page. An attacker's page can choose it.
++ <a href="https://other.test/page?x=1">Back</a>
++r Referer: https://other.test/page?x=1
+= reflect-cookie | Cookie value printed in the page | low
+f reflect-cookie
+. A cookie is written into the page. If another weakness can set that cookie (a subdomain, a header injection), this becomes XSS.
++ <body class="theme-dark-77x">
++r Cookie: theme=theme-dark-77x
+= session-in-body | Session cookie value printed in the page | medium | firm
+f session-in-body
+. The page contains the value of the session cookie. HttpOnly is then useless: script can read the session from the page.
+! Never write the session ID into a page. Use a separate CSRF token.
++ <input type=hidden name=s value="abcdefghijklmnop1234">
++r Cookie: PHPSESSID=abcdefghijklmnop1234
+= redirect-from-param | Redirect to an address from the request | medium | firm
+f redirect-from-param
+t open-redirect
+. The server redirects to the address in a parameter. If it accepts any site, links to this site can lead to a fake one, and login codes can be sent away.
+! Accept only paths of your own site, or a list of addresses.
++q GET /go?url=https://shop.example/home
++s 302
++h Location: https://shop.example/home
+= redirect-path-from-param | Redirect to a path from the request | info
+f redirect-path-from-param
+t open-redirect
+. The server redirects to the path in a parameter. Try //evil.test, /\evil.test and /%09/evil.test, which some checks let through.
+! Parse the value and refuse everything with a host in it.
++q GET /login?next=/account
++s 302
++h Location: /account
+= param-in-error | Request value repeated in a server error | low
+f param-in-error
+t errors
+. A parameter comes back in an error 500, so it probably causes the error. Test this parameter first for injection.
+! Check the value before using it, and show a general error page.
++ <p>Cannot process zz-9917-q</p>
++q GET /?id=zz-9917-q
++s 500
+
+@title Scripts in the browser
+@tags dom, javascript
+@sev medium
+@conf tentative
+@w response.header.content-type (?i)javascript|html
+@desc {name}.
+@fix Write text with textContent, clean markup with DOMPurify before it goes into the page, and check addresses before using them.
+@report Code: {{match}}
+= dom-eval-url | Code from the address is evaluated | high
+/ (\b(?:eval|setTimeout|setInterval|Function|execScript)\s*\(\s*(?:["'][^"'\n]{0,60}["']\s*\+\s*)?(?:decodeURI(?:Component)?\(|unescape\()?\s*(?:window\.|document\.)?location(?:\.\w+)?[^)\n]{0,80})
+. Text from the page's address is run as JavaScript: DOM-based XSS.
+! Remove the evaluation. Compare the value with a list of allowed ones.
++ eval(decodeURIComponent(location.hash.slice(1)))
+= dom-location-assign | Address taken from the URL without a check | medium
+/ (?:window\.|document\.|top\.|parent\.)?location(?:\.href)?\s*=\s*((?:decodeURIComponent\()?(?:new URLSearchParams\([^)\n]{0,60}\)|(?:url|search|query|\w*[pP]arams?))\.get\(\s*["'](?:url|next|redirect\w*|return\w*|to|goto|target|continue|dest\w*|callback)["']\s*\))
+. The page goes to an address from its own URL. javascript: addresses run code (DOM XSS), others lead to foreign sites (open redirect).
+! Parse the value with new URL() and accept only your own origin.
++ location.href = params.get("next")
+= dom-jquery-hash | JQuery selector built from the address | medium
+/ (\$\(\s*(?:window\.|document\.)?location\.hash\s*\))
+. In old jQuery versions a hash with a tag in it creates the element: DOM-based XSS.
+! Update jQuery and use $(document).find(…), or check the value.
++ $(location.hash).show()
+= dom-innerhtml-storage | Stored text written as HTML | medium
+/ ((?:\.innerHTML|\.outerHTML)\s*\+?=\s*[^;\n]{0,60}(?:localStorage|sessionStorage)(?:\.getItem\(|\[|\.)[^;\n]{0,60})
+. Text from the browser's storage goes into the page as HTML. Whoever can write there once has script on every later visit.
++ el.innerHTML = localStorage.getItem("name");
+= dom-innerhtml-message | Message from another window written as HTML | high
+/ ((?:\.innerHTML|\.outerHTML)\s*\+?=\s*[^;\n]{0,40}\b(?:e|ev|evt|event|msg|message)\.data\b[^;\n]{0,60}|\beval\(\s*(?:e|ev|evt|event|msg|message)\.data\b)
+. Data from postMessage goes into the page as HTML or code. Any site that can open or frame this page can send it.
+! Check event.origin against your own list first, and use textContent.
++ out.innerHTML = event.data;
+= dom-innerhtml-response | Server answer written as HTML | info
+/ (\.innerHTML\s*=\s*(?:\w+\.)?(?:responseText|response|xhr\.responseText|xhr\.response)\b[^;\n]{0,40})
+. The text of an answer goes into the page as HTML. If it contains user input, this is stored or reflected XSS.
++ box.innerHTML = xhr.responseText;
+= dom-document-write-param | Document.write with a value from the URL | high
+/ (document\.write(?:ln)?\([^;\n]{0,120}(?:URLSearchParams|getParameterByName|getUrlParam\w*|getQuery\w*|urlParams)\b[^;\n]{0,80})
+. A URL parameter is written into the page as HTML: DOM-based XSS.
++ document.write("<b>" + getParameterByName("q") + "</b>");
+= dom-domain-relax | Document.domain is changed | low
+/ (document\.domain\s*=\s*(?:[\w.(]|["'][\w.])[^;\n]{1,60})
+. Setting document.domain lets every subdomain that does the same read this page. Browsers are removing it.
+! Use postMessage with an origin check.
++ document.domain = "shop.example";
+= dom-postmessage-star | Message sent to any window | low
+/ (\.postMessage\([^;\n]{1,160},\s*["']\*["']\s*[,)])
+. With "*" the message reaches whoever currently owns the other window. That matters if it contains tokens or personal data.
+! Name the origin the message is meant for.
++ parent.postMessage({token: t}, "*");
+= dom-weak-origin-check | Weak check of a message's origin | medium | firm
+/ (\.origin\.(?:indexOf|includes|startsWith|endsWith|search|match)\([^)\n]{2,80}\))
+. The origin is checked with a text search. shop.example.evil.test or evilshop.example passes such a test.
+! Compare the whole origin: event.origin === "https://app.shop.example".
++ if (e.origin.indexOf("shop.example") > -1) {
+= dom-angular-bypass | Angular's protection switched off | medium
+/ (bypassSecurityTrust(?:Html|Script|Url|ResourceUrl|Style)\([^)\n]{1,100}\)|\$sceProvider\.enabled\(\s*(?:false|!1)\s*\)|\$sce\.trustAs(?:Html|Js|ResourceUrl)?\([^)\n]{1,80}\))
+n response.header.content-type ^$
+. The code tells Angular to trust a value. If a user can influence it, this is XSS.
++ this.sanitizer.bypassSecurityTrustHtml(comment.body)
+= dom-react-html | React writes raw HTML | low
+/ (dangerouslySetInnerHTML:\s*\{\s*__html:\s*[a-zA-Z_$][^}\n]{1,80}\})
+. The component writes a value as HTML without encoding. If a user can influence it, this is XSS.
++ dangerouslySetInnerHTML:{__html:e.comment}
+= dom-vue-html | Vue writes raw HTML | low
+/ (<[a-z][^<>]*\sv-html=["'][^"']{1,80}["'])
+. v-html writes a value as HTML without encoding. If a user can influence it, this is XSS.
++ <div v-html="comment.body"></div>
+= dom-jsonp-param | Script address built from the page's URL | high
+/ (\.src\s*=\s*[^;\n]{0,80}(?:location\.(?:hash|search|href)|URLSearchParams|getParameterByName|urlParams\.get)[^;\n]{0,80})
+. A src address contains a value from the page's URL. If the element is a script or frame, an attacker decides what is loaded.
+! Choose the address from a fixed list.
++ s.src = "/lang/" + location.hash.slice(1) + ".js";
+= dom-token-storage | Login token kept in browser storage | low | firm
+/ ((?:localStorage|sessionStorage)\.setItem\(\s*["'`][\w.:-]*(?:access_?token|auth_?token|id_?token|refresh_?token|jwt|bearer|session_?token|auth)["'`]\s*,[^;\n]{1,80})
+. The token is readable by every script on the page, so one XSS is enough to steal it.
+! Keep the session in an HttpOnly cookie, or the token only in memory.
++ localStorage.setItem("access_token", r.token)
+= dom-cookie-token | Script sets a login cookie | low | firm
+/ (document\.cookie\s*=\s*["'`](?:[\w-]*(?:token|session|auth|jwt|sid))=[^;\n]{0,100})
+. A cookie set by a script can't be HttpOnly, so every script can read it.
+! Set it from the server with HttpOnly, Secure and SameSite.
++ document.cookie = "auth_token=" + t;
+= dom-password-storage | Password kept in browser storage | high | firm
+/ ((?:localStorage|sessionStorage)\.setItem\(\s*["'`][\w.:-]*(?:password|passwd|pwd|pin|secret)["'`]\s*,[^;\n]{1,80})
+. The password stays on the device in plain text and is readable by every script.
+! Don't store passwords. Use a session that the server can end.
++ localStorage.setItem("password", pwd.value)
+= dom-client-side-auth | Rights checked only in the browser | medium
+/ (if\s*\(\s*!?\s*(?:\w+\.)*(?:isAdmin|is_admin|isSuperUser|isStaff|isPremium|isLoggedIn|canDelete|canEdit)\s*(?:={2,3}\s*(?:true|1|!0))?\s*\)\s*[{\w])
+. The script decides what a user may do. That only hides buttons: call the functions behind them directly and see whether the server checks too.
+! Check rights on the server for every request.
++ if (user.isAdmin) { showPanel(); }
+= dom-hardcoded-login | Login compared in the script | high | firm
+/ ((?:password|passwd|pwd|pass|pin)(?:\.value)?\s*={2,3}\s*["'][^"'\s]{3,40}["'])
+v fixed-login
+n response.body (?:typeof |type\s*===?\s*)["']?password
+. The script compares the typed password with a fixed value. Everyone can read it.
+! Check passwords on the server only.
++ if (pwd.value == "s3sam0") { go(); }
+= dom-debug-flag | Debug mode on in the script | info
+/ (?i)((?:window\.|var |const |let )?(?:\w+\.)?\b(?:debug(?:_?mode)?|is_?debug|enable_?debug|dev_?mode)\b["']?\s*[:=]\s*(?:true|!0|1)\b)
+n response.body (?i)jquery|webpack
+. A debug setting is on. It may show more messages or functions than intended.
+! Build with the production configuration.
++ window.DEBUG = true;
+= dom-console-secrets | Personal data or tokens written to the console | low
+/ (console\.(?:log|debug|info)\([^;\n]{0,80}(?:password|token|secret|credential|apiKey|api_key)[^;\n]{0,60}\))
+. The script writes sensitive values to the browser's console, where extensions and support tools can pick them up.
+! Remove debugging output from the production build.
++ console.log("token", user.token);
+= js-dev-build | Development build of a framework | low | firm
+/ (You are running Vue in development mode|react(?:-dom)?\.development\.js|Warning: This is a development build|development build of React|ENVIRONMENT_IS_DEV|Running in the development mode\. Call enableProdMode)
+. The site ships the development version of its framework: slower, with detailed messages.
+! Build with NODE_ENV=production.
++ <script src="/js/react-dom.development.js"></script>
+= js-localhost | Script or page points to localhost | low | firm
+/ ["'`(=]((?:https?|wss?)://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/?[^\s"'`<>)]{0,80})
+n response.body (?i)webpack|new URL\(
+. An address on the developer's machine was left in the code. On a visitor's computer another program can answer there.
+! Take addresses from the build's configuration.
++ <a href="http://localhost:3000/admin">x</a>
+= js-internal-host | Internal host name in a page or script | low | firm
+/ (?i)["'`/@]((?:https?:)?//(?:[\w-]+\.)+(?:local|internal|intranet|corp|lan|priv|home\.arpa)(?::\d+)?(?:/[^\s"'`<>)]{0,80})?)
+. The address belongs to the internal network. It tells an attacker the names and structure of internal systems.
+! Use public names, or leave the address out.
++ api: "https://jira.shop.internal/rest"
+= js-staging-host | Test or staging system mentioned | info | firm
+/ (?i)["'`]((?:https?:)?//(?:[\w-]+\.)*(?:staging|stage|uat|preprod|pre-prod|qa|sandbox|dev|test)(?:[-\d][\w-]*)?\.(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?[^\s"'`<>)]{0,80})
+n response.body (?i)paypal\.com|adyen
+. Test systems are often less protected and hold copies of real data. Check that this one is in scope before testing it.
+! Keep test systems off the internet, and their addresses out of production code.
++ const API="https://staging.shop.example/api"
+= js-crypto-key | Fixed encryption key in the script | high | firm
+/ (CryptoJS\.(?:AES|DES|TripleDES|RC4|Rabbit)\.(?:en|de)crypt\([^;\n]{1,120},\s*["'][^"'\n]{4,80}["']|CryptoJS\.enc\.\w+\.parse\(\s*["'][^"'\n]{8,80}["']\))
+. The script encrypts with a key everyone can read. The encryption protects nothing; you can decrypt and change the data yourself.
+! Rely on HTTPS, and check everything on the server.
++ CryptoJS.AES.encrypt(p, "k9x2Lm4q")
+= js-weak-crypto | Weak cryptography in the script | low
+/ (CryptoJS\.(?:DES|TripleDES|RC4|MD5|SHA1)\b[^;\n]{0,60}|mode:\s*CryptoJS\.mode\.ECB|createHash\(["'](?:md5|sha1)["']\)|createCipher\(["'](?:des|rc4)[^"']*["']|PKCS1-?v1_?5)
+. The script uses an algorithm that is broken or outdated. See what it protects: passwords and signatures matter, checksums don't.
+! Use the Web Crypto API with AES-GCM and SHA-256.
++ var h = CryptoJS.MD5(password).toString();
+= js-weak-random | Token made with Math.random | low
+/ ((?:token|nonce|secret|password|otp|state|session\w*|csrf\w*)["']?\s*[:=]\s*[^;\n]{0,40}Math\.random\(\)[^;\n]{0,60})
+. Math.random() can be predicted after seeing a few values.
+! Use crypto.getRandomValues() or crypto.randomUUID().
++ var state = "s" + Math.random().toString(36);
+= js-tls-off | Certificate check switched off in the code | medium | firm
+/ (rejectUnauthorized:\s*(?:false|!1)|NODE_TLS_REJECT_UNAUTHORIZED["'\]]*\s*[:=]\s*["']?0|strictSSL:\s*(?:false|!1)|verify\s*=\s*False)
+. The code accepts any certificate. If the server uses the same code, its connections can be intercepted.
+! Leave certificate checks on, and install the internal CA where needed.
++ new Agent({rejectUnauthorized:false})
+= js-disabled-validation | Upload limits only in the script | info
+/ (?i)((?:allowed_?(?:extensions|types|file_?types)|accepted_?files|valid_?extensions|fileTypes)["']?\s*[:=]\s*[\[/"'][^;\n]{4,120})
+. The script lists the file types it accepts. Upload another type directly and see whether the server checks too.
+! Check type, content and size on the server.
++ allowedExtensions: ["jpg","png"]
+= js-graphql-queries | GraphQL operations in the script | info | firm
+/ (["'`]\s*(?:query|mutation|subscription)\s+[A-Z]\w{2,60}\s*(?:\([^)\n]{0,200}\))?\s*(?:\\n|\s)*\{)
+t api, discovery
+. The script contains GraphQL operations, among them perhaps ones that no page shows to you. Try them in the GraphQL tool.
+! Check rights in every resolver. Use a list of allowed operations for your own clients.
++ gql(`mutation DeleteUser($id: ID!) { deleteUser(id:$id){id} }`)
+= js-admin-paths | Administration paths in the script | info | firm
+/ (["'`]/(?:api/)?(?:v\d/)?(?:admin|internal|private|debug|management|superuser|backoffice)/[\w/{}:$.-]{2,80}["'`])
+t api, discovery
+. The script calls administration functions. Call them yourself with a normal account.
+! Check rights on the server for every request, and split the admin interface into its own bundle.
++ fetch("/api/admin/users/export")
+= js-feature-flags | Feature flags with hidden functions | info
+/ (?i)((?:feature_?flags?|featureToggles|experiments)["']?\s*[:=]\s*\{[^}\n]{6,200}(?:false|!1)[^}\n]{0,60}\})
+. The page contains switches for functions that are off. Turn them on in the response with Match and replace, and see what the server allows.
+! Check on the server whether a function is available to this user.
++ featureFlags: {newCheckout:true,adminTools:false}
+= js-service-worker | Service worker from a changeable address | medium
+/ (serviceWorker\.register\([^)\n]{0,60}(?:location|\+|\$\{)[^)\n]{0,80}\))
+. The address of the service worker is put together at run time. If a visitor's URL can influence it, an attacker can install a worker that controls every page.
+! Use a fixed address.
++ navigator.serviceWorker.register("/sw.js?v=" + ver)
+= js-prototype-merge | Deep merge of data from the URL | low
+/ (\$\.extend\(\s*(?:true|!0)\s*,[^;\n]{0,120}(?:location|JSON\.parse|deparam|URLSearchParams)[^;\n]{0,60}|_\.(?:merge|defaultsDeep|setWith)\([^;\n]{0,100}JSON\.parse[^;\n]{0,60})
+. A deep merge copies foreign data into an object. With __proto__ in it, every object of the page changes (prototype pollution), which often ends in XSS.
+! Refuse __proto__, constructor and prototype as keys, or merge into Object.create(null).
++ $.extend(true, {}, JSON.parse(v))
+
+@title Page markup
+@tags html
+@sev low
+@conf firm
+@w response.header.content-type (?i)html
+@desc {name}.
+@fix Fix the markup in the template, so that every page gets it.
+@report Seen: {{match}}
+= html-no-charset | HTML without a character set | low | certain
+f no-charset
+. The browser guesses the encoding. An attacker who controls part of the text can make it guess one where harmless characters become tags (XSS through UTF-7 or ISO-2022-JP).
+! Send Content-Type: text/html; charset=utf-8.
++h Content-Type: text/html
++ <html><head><title>x</title></head><body>{a220}</body></html>
+-h Content-Type: text/html
+-  <html><head><meta charset="utf-8"><title>x</title></head><body>{a220}</body></html>
+= html-relative-css | Style sheet with a relative path in an old document mode | low | tentative
+f relative-stylesheet
+. Page and style sheet can be the same address (/page/x/y/): the browser then reads the page as CSS. With injected text that is a way to run styles (relative path overwrite).
+! Use absolute paths for style sheets, and <!doctype html>.
++q GET /shop/item/7
++ <html><head><link rel="stylesheet" href="css/main.css"></head></html>
+= html-password-form-foreign | Password form sent to another site | high
+f password-form-other-site
+. Passwords typed here go to another site. That is either a login service you know, or a planted form.
+! Send logins to your own site, or redirect to the login service's own page.
++ <form method="post" action="https://collect.test/l"><input type="password" name="p"></form>
+= html-form-foreign | Form sent to another site | info
+f form-other-site
+. Data typed here goes to another site.
+! Check that you know this receiver and that the privacy notice names it.
++ <form method="post" action="https://forms.test/x"><input name="mail"></form>
+= html-password-autocomplete | Password field without an autocomplete rule | info
+f password-autocomplete
+. The field doesn't say what it is for. Password managers may fill in the wrong password, for example an admin's own into a "new user" form.
+! Use autocomplete="current-password" or "new-password".
++ <input type="password" name="p">
+= html-iframe-foreign | Frame from another site without a sandbox | info
+f foreign-iframe
+. The embedded site can open windows, navigate this page away and ask for rights in your name.
+! Add sandbox with only the rights it needs, and referrerpolicy="no-referrer".
++ <iframe src="https://widget.test/x"></iframe>
+= html-style-foreign | Style sheet from another site without integrity | info
+f foreign-stylesheet
+. Whoever controls that site can change how this page looks and read parts of it through CSS.
+! Host the file yourself, or add an integrity attribute.
++ <link rel="stylesheet" href="https://cdn.test/a.css">
+= html-base-foreign | Base address on another site | medium
+f foreign-base
+. All relative addresses of this page, scripts included, are loaded from another site.
+! Remove the base element, and set base-uri 'none' in the CSP.
++ <base href="https://other.test/">
+= html-referer-leak | Token in the address may reach other sites | medium | tentative
+f referer-leak
+. The address of this page contains a token, and the page loads things from other sites without a Referrer-Policy. Older browsers send them the full address.
+! Send Referrer-Policy: no-referrer on pages with tokens, and take the token out of the address after reading it.
++q GET /reset?token=abcdef123456
++ <img src="https://stats.test/p.gif">
+= html-login-link-http | Link to the login page without HTTPS | medium
+f http-login-link
+. The link opens the login page without encryption, so someone on the way can change it.
+! Use https:// or relative links.
++ <a href="http://shop.example/login">Sign in</a>
+= html-hidden-price | Price or amount in a hidden field | medium | tentative
+/ (?i)(<input[^>]*type=["']?hidden[^>]*name=["']?(?:price|amount|total|subtotal|cost|discount|unit_?price|shipping|tax|qty_?price)["' ][^>]*>)
+. The form sends the price. Change it in Repeater and see whether the server takes it from the form.
+! Look up prices on the server, and ignore what the client sends.
++ <input type="hidden" name="price" value="99.00">
+= html-hidden-role | Role or admin switch in a hidden field | high | tentative
+/ (?i)(<input[^>]*type=["']?hidden[^>]*name=["']?(?:is_?admin|admin|role|user_?role|access_?level|permissions?|user_?type|group_?id|is_?staff|debug|privilege)["' ][^>]*>)
+. The form sends the user's role or a switch. Change it in Repeater and see whether the server believes it.
+! Take rights from the session on the server.
++ <input type="hidden" name="role" value="user">
+= html-hidden-user | User or account number in a hidden field | low | tentative
+/ (?i)(<input[^>]*type=["']?hidden[^>]*name=["']?(?:user_?id|account_?id|customer_?id|uid|member_?id|owner_?id|client_?id|patient_?id)["' ][^>]*value=["']?[\w-]+[^>]*>)
+t html, access-control
+. The form says whose data it changes. Put another number in and see whether the server checks (IDOR).
+! Take the user from the session, and check access to every object.
++ <input type="hidden" name="user_id" value="1042">
+= html-hidden-path | File name or address in a hidden field | low | tentative
+/ (?i)(<input[^>]*type=["']?hidden[^>]*name=["']?(?:file(?:_?name)?|path|template|include|dir|redirect(?:_?ur[il])?|return_?ur[il]|next|url|callback)["' ][^>]*value=["'][^"']{2,}[^>]*>)
+. The form sends a file name or an address. Test it for path traversal, SSRF or an open redirect.
+! Let the server choose, or check the value against a list.
++ <input type="hidden" name="template" value="mail/confirm.html">
+= html-hidden-mail | Receiver of a mail form in a hidden field | medium
+/ (?i)(<input[^>]*type=["']?hidden[^>]*name=["']?(?:recipient|mail_?to|to|to_?email|send_?to|receiver)["' ][^>]*value=["'][^"']*@[^>]*>)
+. The form says where the mail goes. Anyone can use it to send mail to any address from your server.
+! Set the receiver on the server.
++ <input type="hidden" name="recipient" value="info@shop.example">
+= html-hidden-data | Encoded data in a hidden field | info
+/ (?i)<input[^>]*type=["']?hidden[^>]*value=["']((?:eyJ|W3si|W1t7)[A-Za-z0-9+/_-]{12,}={0,2})["']
+v json
+. The field holds data as Base64, which everyone can read and change. Change it and see whether the server believes it.
+! Keep the data on the server, or sign it.
++ <input type="hidden" name="st" value="{b64::{"cart":[{"id":7,"price":9}]}}~">
+= html-disabled-field | Disabled or read-only field with a value | info | tentative
+/ (?i)(<input[^>]*(?:name=["']?(?:email|role|price|status|user\w*|account\w*|limit|balance)["' ])[^>]*\s(?:disabled|readonly)\b[^>]*>)
+. The field is locked only in the browser. Send another value in Repeater and see whether the server accepts it.
+! Ignore fields the user may not change.
++ <input name="email" value="a@b" readonly>
+= html-csrf-weak | CSRF token that looks predictable | medium | tentative
+/ (?i)<input[^>]*name=["']?(?:_?csrf\w*|_token|authenticity_token|__requestverificationtoken|xsrf\w*)["' ][^>]*value=["']((?:[0-9]{1,12}|[0-9a-f]{1,12}|[a-z0-9]{1,10}))["']
+t html, csrf
+. The CSRF token is short or only a number. Load the form several times: it must be long and random.
+! Use the framework's own CSRF protection.
++ <input type="hidden" name="csrf_token" value="172839">
+= html-csrf-empty | Empty CSRF token | low | tentative
+/ (?i)(<input[^>]*name=["']?(?:_?csrf\w*|_token|authenticity_token|xsrf\w*)["' ][^>]*value=["']["'][^>]*>|<meta[^>]*name=["']csrf-token["'][^>]*content=["']["'][^>]*>)
+t html, csrf
+. The page has a place for the CSRF token but no value. Either a script fills it in later, or the protection doesn't work here.
+! Check that a session exists when the form is made, and refuse requests with an empty token.
++ <input type="hidden" name="csrf_token" value="">
+= html-upload-form | File upload | info | certain
+/ (?i)(<input[^>]*type=["']?file[^>]*>)
+. The page accepts files. Test types, names, sizes and content with the Upload tester.
+! Check type and content on the server, store files outside the web root under new names, and serve them from another domain.
++ <input type="file" name="doc">
+= html-upload-any | File upload without a limit on types | info
+/ (?i)(<input(?:\s+(?:type|name|id|class|multiple|required)(?:=(?:"[^"]*"|'[^']*'|[\w-]+))?)*\s+type=["']?file["']?(?:\s+(?:name|id|class|multiple|required)(?:=(?:"[^"]*"|'[^']*'|[\w-]+))?)*\s*/?>)
+n response.body (?i)<input[^>]*type=["']?file[^>]*accept=
+. The field names no file types, which often means the server doesn't check either.
+! Check type and content on the server.
++ <input type="file" name="doc">
+= html-login-form | Login form | info | certain
+/ (?i)(<form[^>]*>(?s:.{0,3000}?)<input[^>]*type=["']?password)
+. The page has a login. Test it for guessable passwords, messages that show whether an account exists, and limits on attempts.
+! Limit attempts, answer every failure with the same message, and offer a second factor.
++ <form action="/login"><input name="u"><input type="password" name="p"></form>
+= html-captcha-missing | Public form without a captcha | info | tentative
+/ (?i)<form[^>]*(?:action|id|class|name)=["'][^"']*(contact|register|signup|sign-up|newsletter|comment|feedback)[^"']*["']
+n response.body (?i)captcha|turnstile|friendlychallenge|altcha
+. The form can be sent automatically: spam, mass registration, mail to foreign addresses.
+! Limit requests per address, and add a captcha or a proof of work.
++ <form action="/contact"><input name="mail"></form>
+= html-script-ip | Script loaded from an IP address | high
+/ (?i)<script[^>]+src=["']?((?:https?:)?//\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?/[^"'\s>]*)
+t javascript, supply-chain
+. The script comes from a bare address. No certificate protects it, and such scripts are typical for a compromised site.
+! Find out who added it. Load scripts from your own host.
++ <script src="http://203.0.113.9/x.js"></script>
+= html-script-abandoned | Script from a host known to be compromised or abandoned | high | certain
+/ (?i)((?:https?:)?//(?:[\w-]+\.)*(?:polyfill\.(?:io|com)|bootcdn\.net|bootcss\.com|staticfile\.(?:net|org)|unionadjs\.com|rawgit\.com|cdn\.rawgit\.com|yandex\.st|coinhive\.com|coin-hive\.com|authedmine\.com|cryptoloot\.pro|statdynamic\.com|kuurza\.com)/[^"'\s<>]*)
+t javascript, supply-chain
+. This host was taken over and served malicious code (polyfill.io and related, 2024), mined coins, or was shut down and can be taken over.
+! Remove the script now. Host what you still need yourself.
++ <script src="https://cdn.polyfill.io/v3/polyfill.min.js"></script>
+= html-script-latest | Script loaded without a fixed version | low
+/ (?i)<script[^>]+src=["']((?:https?:)?//(?:cdn\.jsdelivr\.net/(?:npm|gh)/[\w@./-]*?@?(?:latest|master|main)\b|unpkg\.com/@?[\w./-]+(?:@latest)?["']|cdn\.jsdelivr\.net/npm/[\w-]+["'])[^"'\s>]*)
+t javascript, supply-chain
+. The page always loads the newest version. A compromised release reaches your visitors at once.
+! Name an exact version, and add an integrity attribute.
++ <script src="https://unpkg.com/vue@latest"></script>
+= html-skimmer | Script that looks like a card skimmer | critical | tentative
+/ ((?:atob|String\.fromCharCode)\([^;\n]{0,200}(?:checkout|onepage|payment)[^;\n]{0,200}(?:cc_?num|card_?num|cvv|cvc)|(?:cc_?number|cardnumber|cvv)[^;\n]{0,200}(?:new Image\(\)|navigator\.sendBeacon|btoa\()[^;\n]{0,200}|new WebSocket\(\s*atob\()
+t javascript, supply-chain
+. The code reads card data and sends it away, or hides where it connects to. That is how Magecart skimmers work. Check it by hand.
+! Compare the page with your source code, remove the script, and treat the shop as compromised.
++ <script>new WebSocket(atob("d3Nz"))</script>
+= html-tracking-keylog | Session recording or key logging script | low | firm
+/ (?i)((?:https?:)?//(?:static\.hotjar\.com|(?:edge\.)?fullstory\.com|cdn\.mouseflow\.com|cdn\.smartlook\.com|cdn\.logrocket\.(?:io|com)|cdn\.lr-ingest\.\w+|clarity\.ms|[\w-]+\.inspectlet\.com|cdn\.sessioncam\.com|cdn\.luckyorange\.com|script\.crazyegg\.com)/[^"'\s<>]*)
+t javascript, privacy
+. The page records what visitors do, often with what they type, and sends it to another company.
+! Mask form fields, keep the script off login and payment pages, and ask for consent.
++ <script src="https://static.hotjar.com/c/hotjar-1.js"></script>
+= html-tag-manager | Tag manager on a page with a password or card field | medium | tentative
+/ (?i)(googletagmanager\.com/gtm\.js|assets\.adobedtm\.com|cdn\.segment\.com/analytics|tealiumiq\.com)
+w response.body (?i)<input[^>]+(?:type=["']?password|autocomplete=["']?cc-number|name=["']?card_?number)
+t javascript, supply-chain
+. Everyone who may publish in the tag manager can add scripts that read passwords or cards on this page.
+! Leave tag managers off login and payment pages.
++ <script src="https://www.googletagmanager.com/gtm.js?id=X"></script><input type="password">
+= html-comment-code | Commented-out markup | info | firm
+/ (?i)(<!--\s*<(?:a|form|input|script|iframe|button|li|div)\b[^>]{0,200}(?:href|action|src|onclick)=[^>]{3,200}>)
+. A link, form or script was commented out instead of removed. The function behind it often still works.
+! Remove unused code instead of commenting it out.
++ <!-- <a href="/admin/export">Export</a> -->
+= html-comment-path | Comment with a file path, host or ticket | info
+/ (<!--[^>]{0,120}?((?:[A-Z]:\\|/(?:home|var|usr|opt|srv)/)[\w\\/. -]{4,120}|\b[A-Z]{2,8}-\d{2,6}\b)[^>]{0,80}-->)
+. A comment shows a folder on the server or an internal ticket number.
+! Remove comments when the page is built.
++ <!-- built from /home/deploy/shop/index.tpl -->
+= html-generator | Generator tag names the software and version | info | certain
+/ (?i)<meta[^>]*name=["']?generator["']?[^>]*content=["']([^"']{2,80}\d[^"']{0,40})["']
+t html, components
+. The page says which software made it, with the version, so known vulnerabilities can be looked up.
+! Remove the tag.
++ <meta name="generator" content="WordPress 5.8.1">
+= html-iframe-srcdoc | Frame with allow-scripts and allow-same-origin | low
+/ (?i)(<iframe[^>]*sandbox=["'][^"']*(?:allow-scripts[^"']*allow-same-origin|allow-same-origin[^"']*allow-scripts)[^"']*["'][^>]*>)
+. With both rights, a page from your own site can remove its sandbox.
+! Serve the content from another domain, or leave out allow-same-origin.
++ <iframe sandbox="allow-scripts allow-same-origin" src="/w"></iframe>
+= html-opener | Link that hands over its window | low
+/ (?i)(<a[^>]*target=["']?_blank[^>]*rel=["'][^"']*\bopener\b[^"']*["'][^>]*>)
+n response.body (?i)rel=["'][^"']*noopener
+. The other page gets a reference to this one and can replace it, for example with a fake login.
+! Use rel="noopener".
++ <a href="https://x.test" target="_blank" rel="opener">x</a>
+= html-javascript-url | Link that runs JavaScript with a value | info | tentative
+/ (?i)(href=["']javascript:\s*(?:[a-uw-z_$]|v[^o"'])[\w.$]{0,40}\([^"']*(?:&#39;|\\?['"]|\d)[^"']{0,80}["'])
+. Code in a link address blocks a strict CSP, and values in it need two kinds of encoding.
+! Use event listeners and data attributes.
++ <a href="javascript:del(1042)">Delete</a>
+= html-applet | Plug-in content (Flash, Java, ActiveX, Silverlight) | low | certain
+/ (?i)(<(?:applet|embed|object)\b[^>]*(?:\.swf|application/x-shockwave-flash|application/x-java|\.jar|classid=["']?clsid:|application/x-silverlight)[^>]*>)
+. The page uses a plug-in that no current browser runs. Old clients that still do are exposed.
+! Remove the plug-in and use what the browser offers.
++ <object type="application/x-shockwave-flash" data="a.swf"></object>
+= html-viewport-print | Sensitive page can be indexed | info | tentative
+w request.path (?i)/(?:admin|internal|intranet|backoffice|staff|manage)(?:/|$)
+w response.status ^200
+/ (?i)<title>([^<]{2,120})</title>
+n response.body (?i)<meta[^>]*name=["']?robots["']?[^>]*noindex
+n response.header.x-robots-tag (?i)noindex
+. An administration page answers without a login redirect and doesn't ask search engines to leave it out.
+! Require a login, and send X-Robots-Tag: noindex.
++q GET /admin/
++ <title>Administration</title>
+= html-seo-spam | Hidden links to pharmacy, casino or loan sites | high | tentative
+/ (?i)<(?:div|span|p)[^>]*style=["'][^"']*(?:display:\s*none|left:\s*-\d{3,}px|font-size:\s*0)[^"']*["'][^>]*>\s*(?:<[^>]+>\s*){0,3}<a[^>]*href=["'](https?://[^"']+)["'][^>]*>[^<]*(?:viagra|cialis|casino|porn|payday|loan|betting|slot|replica|togel)
+. Invisible links to typical spam topics. The site has probably been changed by someone else.
+! Compare the files with your source code, find the way in, and rebuild the site.
++ <div style="display:none"><a href="http://x.test/">cheap viagra</a></div>

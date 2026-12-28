@@ -1,15 +1,17 @@
 //! Projects persisted in MongoDB — one database per project, named `belchy_<slug>`.
 //!
 //! Collections:
-//!   meta     { _id: "project", name, created_ms, opened_ms, belchy }
+//!   meta     { _id: "project", name, client, color, stats, created_ms, opened_ms, belchy }
 //!   history  { _id: <entry id>, time_ms, host, port, tls, request, response, status, ... }
 //!   kv       { _id: <key>, value: <json string> }   (scope, Repeater tabs, Intruder config, …)
+//!   issues   { _id: <issue id>, data: <json string> }, plus { _id: "marks" } for what was deleted
+//!   places   { _id: <address id>, row, data: <json string>, request?, response? }
 //!
 //! Writes are queued and applied by a background task in small batches, so the proxy
 //! never waits on the database.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -17,9 +19,10 @@ use futures_util::TryStreamExt;
 use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
 use mongodb::options::ClientOptions;
 use mongodb::{Client, Collection, Database};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::findings::{Changes, Marks, SavedPlace, SavedRow};
 use crate::engine::{now_ms, Engine, Entry, EntryState};
 use crate::http::Target;
 
@@ -28,6 +31,8 @@ pub const DEFAULT_URI: &str = "mongodb://127.0.0.1:27017";
 /// MongoDB documents are limited to 16 MB; larger bodies are truncated in the stored copy.
 const MAX_REQUEST: usize = 3 * 1024 * 1024;
 const MAX_RESPONSE: usize = 12 * 1024 * 1024;
+/// The request / response kept with an issue that isn't about a request in History.
+const MAX_EVIDENCE: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct ProjectInfo {
@@ -36,6 +41,39 @@ pub struct ProjectInfo {
     pub name: String,
     pub db: Option<String>,
     pub uri: Option<String>,
+    /// who the work is for, and the colour that marks it ("" = none)
+    pub client: String,
+    pub color: String,
+}
+
+/// What a project is called and how it is marked.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Label {
+    pub name: String,
+    pub client: String,
+    /// "#rrggbb"
+    pub color: String,
+}
+
+/// A project in numbers, kept in its meta document so the list needn't open it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Stats {
+    pub requests: i64,
+    pub hosts: i64,
+    /// the host with the most requests
+    pub host: String,
+    /// critical, high, medium, low, info
+    pub issues: [u32; 5],
+    pub activity_ms: i64,
+}
+
+#[derive(Default)]
+pub struct SavedIssues {
+    pub rows: Vec<SavedRow>,
+    pub places: Vec<SavedPlace>,
+    pub marks: Marks,
 }
 
 #[derive(Serialize)]
@@ -45,6 +83,14 @@ pub struct ProjectSummary {
     pub items: u64,
     pub created_ms: i64,
     pub opened_ms: i64,
+    pub client: String,
+    pub color: String,
+    /// last captured, sent or found
+    pub activity_ms: i64,
+    /// None for a project last used by a version that didn't keep them
+    pub stats: Option<Stats>,
+    /// listener port of the window that has it open
+    pub open_port: Option<u16>,
 }
 
 pub enum Op {
@@ -52,6 +98,8 @@ pub enum Op {
     Delete(Vec<u64>),
     Clear,
     Kv(String, String),
+    Issues(Box<Changes>),
+    Stats(Stats),
     Flush(oneshot::Sender<()>),
 }
 
@@ -108,25 +156,67 @@ pub async fn list(client: &Client) -> Result<Vec<ProjectSummary>> {
         .list_database_names()
         .filter(doc! { "name": { "$regex": format!("^{DB_PREFIX}") } })
         .await?;
-    let mut out = Vec::new();
-    for name in names {
-        let db = client.database(&name);
-        let Some(m) = meta(&db).find_one(doc! { "_id": "project" }).await? else { continue };
-        out.push(ProjectSummary {
-            items: history(&db).estimated_document_count().await.unwrap_or(0),
-            name: m.get_str("name").unwrap_or(&name).to_string(),
-            created_ms: m.get_i64("created_ms").unwrap_or(0),
-            opened_ms: m.get_i64("opened_ms").unwrap_or(0),
-            db: name,
-        });
-    }
+    let all = futures_util::future::try_join_all(names.into_iter().map(|name| summary(client.database(&name), name))).await?;
+    let mut out: Vec<ProjectSummary> = all.into_iter().flatten().collect();
     out.sort_by(|a, b| b.opened_ms.cmp(&a.opened_ms));
     Ok(out)
 }
 
+async fn summary(db: Database, name: String) -> Result<Option<ProjectSummary>> {
+    let Some(m) = meta(&db).find_one(doc! { "_id": "project" }).await? else { return Ok(None) };
+    let l = label_of(&m, &name);
+    let stats: Option<Stats> = m.get_document("stats").ok().and_then(|d| mongodb::bson::from_document(d.clone()).ok());
+    let created_ms = m.get_i64("created_ms").unwrap_or(0);
+    let activity_ms = match &stats {
+        Some(s) => s.activity_ms,
+        // last used by a version without these numbers: its newest request
+        None => match history(&db).find_one(doc! {}).sort(doc! { "_id": -1 }).projection(doc! { "time_ms": 1 }).await? {
+            Some(d) => d.get_i64("time_ms").unwrap_or(0),
+            None => created_ms,
+        },
+    };
+    Ok(Some(ProjectSummary {
+        items: history(&db).estimated_document_count().await.unwrap_or(0),
+        opened_ms: m.get_i64("opened_ms").unwrap_or(0),
+        created_ms,
+        activity_ms,
+        stats,
+        name: l.name,
+        client: l.client,
+        color: l.color,
+        open_port: None,
+        db: name,
+    }))
+}
+
+fn label_of(m: &Document, db: &str) -> Label {
+    let s = |k: &str| m.get_str(k).unwrap_or("").to_string();
+    Label { name: m.get_str("name").unwrap_or(db).to_string(), client: s("client"), color: s("color") }
+}
+
+/// Only "#rrggbb": the value ends up in the page's styles.
+fn clean_color(c: &str) -> &str {
+    if c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()) { c } else { "" }
+}
+
+pub async fn set_label(client: &Client, db_name: &str, l: &Label) -> Result<()> {
+    check_db_name(db_name)?;
+    let name = l.name.trim();
+    if name.is_empty() {
+        bail!("Please enter a project name");
+    }
+    let r = meta(&client.database(db_name))
+        .update_one(doc! { "_id": "project" }, doc! { "$set": { "name": name, "client": l.client.trim(), "color": clean_color(&l.color) } })
+        .await?;
+    if r.matched_count == 0 {
+        bail!("{db_name} is not a Belchy project");
+    }
+    Ok(())
+}
+
 /// Creates the project database (with its meta document) and returns its name.
-pub async fn create(client: &Client, name: &str) -> Result<String> {
-    let name = name.trim();
+pub async fn create(client: &Client, label: &Label) -> Result<String> {
+    let name = label.name.trim();
     let s = slug(name);
     if s.is_empty() {
         bail!("Please enter a project name (letters or digits)");
@@ -137,18 +227,18 @@ pub async fn create(client: &Client, name: &str) -> Result<String> {
     }
     let now = now_ms() as i64;
     meta(&client.database(&db_name))
-        .insert_one(doc! { "_id": "project", "name": name, "created_ms": now, "opened_ms": now, "belchy": env!("CARGO_PKG_VERSION") })
+        .insert_one(doc! { "_id": "project", "name": name, "client": label.client.trim(), "color": clean_color(&label.color), "stats": mongodb::bson::to_bson(&Stats { activity_ms: now, ..Default::default() })?, "created_ms": now, "opened_ms": now, "belchy": env!("CARGO_PKG_VERSION") })
         .await?;
     Ok(db_name)
 }
 
-/// Loads a project: name, all history entries and the key/value store.
-pub async fn load(db: &Database) -> Result<(String, Vec<Entry>, HashMap<String, String>)> {
+/// Loads a project: label, all history entries, the key/value store and the issues.
+pub async fn load(db: &Database) -> Result<(Label, Vec<Entry>, HashMap<String, String>, SavedIssues)> {
     let m = meta(db)
         .find_one(doc! { "_id": "project" })
         .await?
         .ok_or_else(|| anyhow!("{} is not a Belchy project", db.name()))?;
-    let name = m.get_str("name").unwrap_or(db.name()).to_string();
+    let label = label_of(&m, db.name());
     meta(db)
         .update_one(doc! { "_id": "project" }, doc! { "$set": { "opened_ms": now_ms() as i64 } })
         .await?;
@@ -167,7 +257,77 @@ pub async fn load(db: &Database) -> Result<(String, Vec<Entry>, HashMap<String, 
             map.insert(k.to_string(), v.to_string());
         }
     }
-    Ok((name, entries, map))
+    Ok((label, entries, map, load_issues(db).await?))
+}
+
+fn issue_rows(db: &Database) -> Collection<Document> {
+    db.collection("issues")
+}
+
+fn issue_places(db: &Database) -> Collection<Document> {
+    db.collection("places")
+}
+
+async fn load_issues(db: &Database) -> Result<SavedIssues> {
+    let mut out = SavedIssues::default();
+    let mut cur = issue_rows(db).find(doc! {}).await?;
+    while let Some(d) = cur.try_next().await? {
+        let data = d.get_str("data").unwrap_or("");
+        if d.get_str("_id") == Ok("marks") {
+            out.marks = serde_json::from_str(data).unwrap_or_default();
+        } else if let Ok(r) = serde_json::from_str(data) {
+            out.rows.push(r);
+        }
+    }
+    let mut cur = issue_places(db).find(doc! {}).await?;
+    while let Some(d) = cur.try_next().await? {
+        let Some(mut p) = d.get_str("data").ok().and_then(|s| serde_json::from_str::<SavedPlace>(s).ok()) else { continue };
+        let bytes = |k: &str| match d.get(k) {
+            Some(Bson::Binary(b)) => Some(Arc::new(b.bytes.clone())),
+            _ => None,
+        };
+        p.evidence = bytes("request").map(|r| (r, bytes("response")));
+        out.places.push(p);
+    }
+    Ok(out)
+}
+
+async fn write_issues(db: &Database, c: Changes) -> Result<()> {
+    let ids = |v: &[u64]| v.iter().map(|i| *i as i64).collect::<Vec<i64>>();
+    if c.cleared {
+        issue_rows(db).delete_many(doc! {}).await?;
+        issue_places(db).delete_many(doc! {}).await?;
+    }
+    if !c.gone_rows.is_empty() {
+        issue_rows(db).delete_many(doc! { "_id": { "$in": ids(&c.gone_rows) } }).await?;
+        issue_places(db).delete_many(doc! { "row": { "$in": ids(&c.gone_rows) } }).await?;
+    }
+    if !c.gone_places.is_empty() {
+        issue_places(db).delete_many(doc! { "_id": { "$in": ids(&c.gone_places) } }).await?;
+    }
+    if let Some(m) = &c.marks {
+        issue_rows(db).replace_one(doc! { "_id": "marks" }, doc! { "_id": "marks", "data": serde_json::to_string(m)? }).upsert(true).await?;
+    }
+    for r in &c.rows {
+        let id = r.issue.id as i64;
+        issue_rows(db).replace_one(doc! { "_id": id }, doc! { "_id": id, "data": serde_json::to_string(r)? }).upsert(true).await?;
+    }
+    for chunk in c.places.chunks(200) {
+        let mut docs = Vec::new();
+        for p in chunk {
+            let mut d = doc! { "_id": p.id as i64, "row": p.row as i64, "data": serde_json::to_string(p)? };
+            if let Some((req, resp)) = &p.evidence {
+                d.insert("request", bin(req, MAX_EVIDENCE));
+                if let Some(r) = resp {
+                    d.insert("response", bin(r, MAX_EVIDENCE));
+                }
+            }
+            docs.push(d);
+        }
+        // an address is written once and never changes
+        issue_places(db).insert_many(docs).await?;
+    }
+    Ok(())
 }
 
 pub async fn drop_project(client: &Client, db_name: &str) -> Result<()> {
@@ -358,6 +518,10 @@ async fn apply(db: &Database, eng: &Weak<Engine>, ops: Vec<Op>) -> Result<()> {
             }
             Op::Kv(k, v) => {
                 kv(db).update_one(doc! { "_id": k }, doc! { "$set": { "value": v } }).upsert(true).await?;
+            }
+            Op::Issues(c) => write_issues(db, *c).await?,
+            Op::Stats(s) => {
+                meta(db).update_one(doc! { "_id": "project" }, doc! { "$set": { "stats": mongodb::bson::to_bson(&s)? } }).await?;
             }
             Op::Flush(ack) => {
                 write_entries(db, eng, &mut pending, &mut seen).await?;

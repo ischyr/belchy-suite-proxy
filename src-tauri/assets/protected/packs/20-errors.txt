@@ -1,0 +1,678 @@
+# Error messages. {Q} in a pattern is a quote in any form a page writes it: " ' ` &quot; &#39; \"
+@title Error messages
+@tags errors, info-disclosure
+@sev medium
+@conf firm
+@over stack-trace, sql-error-passive, framework-debug-page
+@n response.header.content-type (?i)javascript|text/css
+@desc The response shows a {name}. Text from the request that causes it probably reaches a database query unescaped, which is how SQL injection is found: send a single quote, then a doubled one, and compare.
+@fix Use parameterised queries for every value that comes from a request, answer errors with a general message, and write the details to a log on the server.
+@report The response contains: {{match}}
+
+# ---- SQL databases: messages that point at injection
+= sql-mysql-syntax | MariaDB or MySQL syntax error | high
+/ (check the manual that corresponds to your (?:MySQL|MariaDB) server version for the right syntax[^<\n]{0,120})
++ You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near ''1''' at line 1
+= sql-mysql-column | MySQL unknown column error | high
+/ (Unknown column {Q}[^"'<&\n]{1,120}{Q} in {Q}(?:field list|where clause|order clause|group statement|on clause|having clause){Q})
++ Unknown column 'abc' in 'where clause'
+= sql-mysql-table | MySQL missing table error
+/ (Table {Q}[\w$.-]{1,120}{Q} doesn(?:{Q}|’)t exist)
++ Table 'shop.usersx' doesn't exist
+= sql-mysql-duplicate | MySQL duplicate entry error | medium
+/ (Duplicate entry {Q}[^<\n]{0,120}{Q} for key {Q}?[\w.]+)
+. The message names the unique key that was hit. It confirms which values already exist (user names, e-mail addresses) and shows table and column names.
++ Duplicate entry 'ana@shop.example' for key 'users.email'
+= sql-mysql-access | MySQL access denied error
+/ (Access denied for user {Q}[\w.-]*{Q}@{Q}[\w.%-]+{Q}(?: \(using password: \w+\))?)
+. The message shows the database account and the host the application connects from.
+! Show a general error page, and fix the connection the application is failing to make.
++ Access denied for user 'shop'@'web01.internal' (using password: YES)
+= sql-mysql-php | PHP MySQL extension warning | high
+/ (mysqli?_(?:fetch_\w+|num_rows|query|result|connect|real_connect|real_escape_string|free_result)\(\)(?: \[[^\]]*\])?:? (?:expects|supplied|Couldn|You have|\(|Access|Argument)[^<\n]{0,120})
++ <b>Warning</b>: mysqli_fetch_assoc() expects parameter 1 to be mysqli_result, bool given
+= sql-mysql-connector | MySQL connector exception | high
+/ ((?:MySql\.Data\.MySqlClient\.MySqlException|com\.mysql\.cj\.[\w.]+Exception|MySQLdb\._exceptions\.\w+|pymysql\.err\.\w+|mysql\.connector\.errors\.\w+)[^<\n]{0,160})
++ pymysql.err.ProgrammingError: (1064, "You have an error")
+= sql-pg-syntax | PostgreSQL syntax error | high
+/ ((?:ERROR:\s+)?syntax error at (?:or near {Q}[^<\n]{0,60}|end of input)(?:[^<\n]{0,40}LINE \d+)?)
++ ERROR:  syntax error at or near "'" LINE 1: SELECT
+= sql-pg-relation | PostgreSQL missing relation or column | medium
+/ ((?:relation|column) {Q}[\w.$]{1,80}{Q} does not exist)
++ ERROR: relation "usersx" does not exist
+= sql-pg-input | PostgreSQL invalid input syntax | high
+/ (invalid input syntax for (?:type )?(?:integer|uuid|numeric|bigint|boolean|date|timestamp|json|inet|double precision)[^<\n]{0,80})
+. A request value reached a typed column as it was sent. Often the value is a parameter and only the error handling is missing, but test it for injection.
++ invalid input syntax for type integer: "1'"
+= sql-pg-unterminated | PostgreSQL unterminated string error | high
+/ (unterminated quoted (?:string|identifier) at or near {Q}[^<\n]{0,80})
++ ERROR: unterminated quoted string at or near "' LIMIT 1"
+= sql-pg-unique | PostgreSQL unique constraint error | medium
+/ (duplicate key value violates unique constraint {Q}[\w.]+{Q}?)
+. The message names the constraint that was hit. It confirms which values already exist (user names, e-mail addresses) and shows table and column names.
++ duplicate key value violates unique constraint "users_email_key"
+= sql-pg-auth | PostgreSQL connection error
+/ ((?:password authentication failed for user {Q}[\w.-]+{Q}?|no pg_hba\.conf entry for host {Q}?[\w.:]+))
+. The message shows the database account or the address the application connects from.
+! Show a general error page, and fix the connection the application is failing to make.
++ FATAL: password authentication failed for user "shop"
+= sql-pg-driver | PostgreSQL driver exception | high
+/ ((?:Npgsql\.(?:Npgsql|Postgres)Exception|psycopg2?\.(?:errors|extensions|ProgrammingError|OperationalError|DataError)[\w.]*|asyncpg\.exceptions\.\w+|PG::(?:SyntaxError|UndefinedColumn|UndefinedTable|InvalidTextRepresentation)|pq: [a-z][^<\n"]{4,100}))
++ PG::SyntaxError: ERROR
+= sql-mssql-syntax | SQL Server syntax error | high
+/ (Incorrect syntax near (?:the keyword )?{Q}[^<\n]{0,80})
++ Incorrect syntax near 'x'.
+= sql-mssql-convert | SQL Server conversion error | high
+/ (Conversion failed when converting (?:the )?[^<\n]{0,60}(?:value|character string|date)[^<\n]{0,120})
+. The message repeats the value that couldn't be converted. Attackers use this to read data out of the database one value at a time.
++ Conversion failed when converting the nvarchar value 'admin' to data type int.
+= sql-mssql-name | SQL Server invalid column or object | high
+/ (Invalid (?:column|object) name {Q}[^"'<&\n]{1,100}{Q})
++ Invalid column name 'abc'.
+= sql-mssql-login | SQL Server login error
+/ (Login failed for user {Q}[^"'<&\n]{0,80}{Q}|Cannot open database {Q}[^"'<&\n]{1,80}{Q} requested by the login)
+. The message shows the database account or the database name.
+! Show a general error page, and fix the connection the application is failing to make.
++ Login failed for user 'shop_web'.
+= sql-mssql-truncate | SQL Server data error
+/ (String or binary data would be truncated|Arithmetic overflow error converting [^<\n]{4,80}|The multi-part identifier {Q}[^<\n]{1,80} could not be bound)
++ String or binary data would be truncated.
+= sql-odbc | ODBC or OLE DB driver error | high
+/ (\[(?:Microsoft|unixODBC|MySQL|IBM|Oracle|FreeTDS|SAP AG|DataDirect)\]\s*\[[^\]<]{2,60}\][^<\n]{0,140}|Microsoft OLE DB Provider for [^<\n]{4,140})
++ [Microsoft][ODBC SQL Server Driver][SQL Server]Unclosed quotation
+= sql-access | Microsoft Access query error | high
+/ (Syntax error (?:\(missing operator\) )?in (?:query expression|string in query expression|date in query expression)[^<\n]{0,100}|Microsoft (?:JET|Access) Database Engine[^<\n]{0,100}|Data type mismatch in criteria expression)
++ Syntax error (missing operator) in query expression 'id = 1'''.
+= sql-oracle-syntax | Oracle SQL syntax error | high
+/ (ORA-(?:00900|00906|00907|00911|00917|00920|00921|00923|00933|00936|01722|01740|01742|01756|01789|01790)[^<\n]{0,120})
++ ORA-00933: SQL command not properly ended
+= sql-oracle-object | Oracle missing table or column
+/ (ORA-(?:00904|00942|04043|06550|06512)[^<\n]{0,120})
++ ORA-00942: table or view does not exist
+= sql-oracle-connect | Oracle connection error
+/ (ORA-(?:01017|12154|12505|12514|12541|28000|01033|12170)[^<\n]{0,120})
+. The message shows that the application can't reach or sign in to its Oracle database.
+! Show a general error page, and fix the connection the application is failing to make.
++ ORA-12514: TNS:listener does not currently know of service requested
+= sql-oracle-plsql | Oracle PL/SQL error | high
+/ (PLS-\d{5}: [^<\n]{4,140})
++ PLS-00306: wrong number or types of arguments in call to 'GET_USER'
+= sql-sqlite-syntax | SQLite syntax error | high
+/ (near {Q}[^<\n]{0,40}{Q}: syntax error|unrecognized token: {Q}[^<\n]{0,60})
++ near "'": syntax error
+= sql-sqlite-object | SQLite missing table or column
+/ (no such (?:table|column): [\w.]{1,80})
++ no such column: abc
+= sql-sqlite-code | SQLite error code
+/ (SQLITE_(?:ERROR|CONSTRAINT(?:_\w+)?|CANTOPEN|BUSY|LOCKED|MISUSE|CORRUPT)\b[^<\n]{0,100}|sqlite3\.(?:OperationalError|IntegrityError|ProgrammingError)[^<\n]{0,100})
++ SQLITE_CONSTRAINT: UNIQUE constraint failed: users.email
+= sql-db2 | IBM Db2 error | high
+/ (DB2 SQL (?:error|Error): [^<\n]{4,140}|SQLCODE[=:]\s?-\d{2,5}, ?SQLSTATE[=:]\s?\w{5}|com\.ibm\.db2\.jcc\.[\w.]+Exception)
++ DB2 SQL Error: SQLCODE=-104, SQLSTATE=42601
+= sql-sybase | Sybase or SAP ASE error | high
+/ (Sybase message: [^<\n]{4,120}|com\.sybase\.jdbc\d?\.[\w.]+Exception|SybSQLException[^<\n]{0,100})
++ Sybase message: Incorrect syntax
+= sql-informix | Informix error | high
+/ (com\.informix\.jdbc\.[\w.]+|\[Informix\][^<\n]{4,120}|ISAM error: [^<\n]{4,100})
++ [Informix][Informix ODBC Driver]A syntax error has occurred.
+= sql-firebird | Firebird or InterBase error | high
+/ (Dynamic SQL Error[\s\S]{0,40}SQL error code = -\d+|org\.firebirdsql\.[\w.]+Exception)
++ Dynamic SQL Error SQL error code = -104
+= sql-hana | SAP HANA error | high
+/ (SAP DBTech JDBC: \[\d+\][^<\n]{0,120})
++ SAP DBTech JDBC: [257]: sql syntax error: incorrect syntax near
+= sql-h2 | H2 or HSQLDB error | high
+/ (org\.h2\.jdbc\.[\w.]+Exception[^<\n]{0,120}|org\.hsqldb\.[\w.]+Exception[^<\n]{0,120}|Syntax error in SQL statement {Q}[^<\n]{0,100})
++ org.h2.jdbc.JdbcSQLSyntaxErrorException: Syntax error
+= sql-teradata | Teradata error | high
+/ (\[Teradata Database\] \[TeraJDBC [^\]]+\][^<\n]{0,120}|com\.teradata\.jdbc\.[\w.]+)
++ [Teradata Database] [TeraJDBC 16.20] [Error 3707]
+= sql-clickhouse | ClickHouse error | high
+/ (DB::Exception: [^<\n]{4,160})
++ Code: 62. DB::Exception: Syntax error: failed at position 8
+= sql-snowflake | Snowflake error | high
+/ (SQL compilation error:[^<]{4,140}|snowflake\.connector\.errors\.\w+)
++ SQL compilation error: error line 1 at position 7 invalid identifier
+= sql-bigquery | BigQuery error | high
+/ (Syntax error: (?:Unexpected|Expected|Unclosed) [^<\n]{4,100} at \[\d+:\d+\]|google\.api_core\.exceptions\.\w+[^<\n]{0,100})
++ Syntax error: Unclosed string literal at [1:34]
+= sql-trino | Trino, Presto or Hive error | high
+/ ((?:io\.trino|io\.prestosql|com\.facebook\.presto|org\.apache\.hadoop\.hive\.ql)\.[\w.]+(?:Exception|Error)[^<\n]{0,120}|line \d+:\d+: mismatched input {Q}[^<\n]{0,80})
++ line 1:15: mismatched input '''. Expecting: ')'
+= sql-column-count | UNION column count error | high | certain
+/ (The used SELECT statements have a different number of columns|All queries combined using a UNION[^<\n]{0,100}|each UNION query must have the same number of columns|SELECTs to the left and right of UNION do not have the same number)
+. The database compared the columns of a UNION. Unless the application builds such queries itself, someone's injected UNION reached it.
++ The used SELECT statements have a different number of columns
+= sql-statement-shown | SQL statement shown in an error | high | tentative
+/ (?i)((?:sql|query|statement|failed)[^<\n]{0,30}[:\[{][^<\n]{0,20}\b(?:select\s[^<\n]{1,200}\sfrom\s[^<\n]{1,60}\swhere|insert\s+into\s+[\w.`"]+\s*\(|update\s+[\w.`"]+\s+set\s|delete\s+from\s+[\w.`"]+\s+where)[^<\n]{0,120})
+. The page prints the query that failed: table and column names, and where the request value sits in it.
++ Query failed: SELECT id, name FROM users WHERE id = 1'
+
+# ---- ORMs
+= orm-hibernate | Hibernate or JPA error | high
+/ ((?:org\.hibernate|javax\.persistence|jakarta\.persistence)\.[\w.]*(?:Exception|Error)[^<\n]{0,140})
++ org.hibernate.hql.internal.ast.QuerySyntaxException: unexpected token
+= orm-sequelize | Sequelize error | high
+/ (Sequelize(?:Database|UniqueConstraint|Validation|ForeignKeyConstraint|Connection\w*)?Error\b[^<\n]{0,140})
++ {"name":"SequelizeDatabaseError"}
+= orm-prisma | Prisma error
+/ (PrismaClient\w+Error[^<\n]{0,140}|Invalid \x60prisma\.\w+\.\w+\(\)\x60 invocation[^<\n]{0,100})
++ PrismaClientValidationError: Invalid
+= orm-typeorm | TypeORM error | high
+/ ((?:QueryFailedError|EntityNotFoundError|EntityMetadataNotFoundError|EntityPropertyNotFoundError)\b[^<\n]{0,140})
++ QueryFailedError: column
+= orm-activerecord | Rails ActiveRecord error | high
+/ (ActiveRecord::\w+(?:::\w+)?[^<\n]{0,140})
++ ActiveRecord::StatementInvalid
+= orm-sqlalchemy | SQLAlchemy error | high
+/ (sqlalchemy\.(?:exc|orm\.exc)\.\w+[^<\n]{0,140}|Background on this error at: https?://sqlalche\.me/[^\s<)]+)
++ sqlalchemy.exc.ProgrammingError: (psycopg2)
+= orm-django | Django database error | high
+/ (django\.(?:db\.utils|core\.exceptions)\.\w+[^<\n]{0,140})
++ django.db.utils.DataError: value too long
+= orm-doctrine | Doctrine error | high
+/ (Doctrine\\+(?:DBAL|ORM)\\+[\w\\]+Exception[^<\n]{0,140}|An exception occurred while executing (?:a query|{Q})[^<\n]{0,120})
++ An exception occurred while executing 'SELECT t0.id'
+= orm-laravel | Laravel database error | high
+/ (Illuminate\\+Database\\+[\w\\]+[^<\n]{0,140})
++ Illuminate\Database\QueryException
+= orm-entity | Entity Framework error | high
+/ ((?:Microsoft\.EntityFrameworkCore|System\.Data\.Entity)\.[\w.]+(?:Exception)?[^<\n]{0,140}|An error occurred while updating the entries\.[^<\n]{0,60})
++ Microsoft.EntityFrameworkCore.DbUpdateException
+= orm-mybatis | MyBatis error | high
+/ (org\.apache\.ibatis\.[\w.]+Exception[^<\n]{0,140}|### (?:SQL|The error may exist in)[^<\n]{4,120})
++ ### The error may exist in com/shop/UserMapper.xml
+= orm-go-sql | Go database error
+/ (sql: (?:Scan error on column|no rows in result set|expected \d+ arguments|unknown driver|database is closed|converting)[^<\n]{0,120})
++ sql: Scan error on column index 0, name "id"
+= orm-mongoose | Mongoose cast error
+/ (Cast to (?:ObjectId|Number|string|Boolean|date) failed for value [^<\n]{4,140})
+. A request value was given to MongoDB without checking its type. Try an object such as {"$ne":null} in its place: that is how NoSQL injection starts.
++ Cast to ObjectId failed for value "1'" (type string) at path "_id"
+
+# ---- other data stores
+@desc The response shows a {name}. It gives away which data store sits behind the page and what the query looks like, and a request value that causes it may change the query.
+@fix Validate the type and form of request values, pass them as parameters instead of building query text, and answer errors with a general message.
+= nosql-mongo | MongoDB error
+/ (Mongo(?:Server|Network|Parse|WriteConcern|BulkWrite)?Error\b[^<\n]{0,140}|pymongo\.errors\.\w+[^<\n]{0,100}|com\.mongodb\.[\w.]+Exception|unknown (?:top level )?operator: \$\w+|BSONObj size)
++ MongoServerError: unknown operator: $foo
+= nosql-mongo-duplicate | MongoDB duplicate key error
+/ (E11000 duplicate key error collection: [^<\n]{4,140})
++ E11000 duplicate key error collection: shop.users index: email_1
+= nosql-redis | Redis error
+/ (WRONGTYPE Operation against a key|ERR (?:unknown command|wrong number of arguments for|syntax error)[^<\n]{0,80}|NOAUTH Authentication required|redis\.exceptions\.\w+[^<\n]{0,80}|MISCONF Redis is configured)
++ ERR unknown command 'FOO'
+= nosql-elastic | Elasticsearch or OpenSearch error
+/ {Q}type{Q}\s*:\s*{Q}((?:search_phase_execution|query_shard|parsing|x_content_parse|index_not_found|illegal_argument|number_format|token_mgr_error|script)_?(?:exception|error)?){Q}[^\n]{0,40}{Q}reason
++ {"error":{"root_cause":[{"type":"query_shard_exception","reason":"Failed to parse query [\"]"
+= nosql-solr | Apache Solr query error
+/ (org\.apache\.solr\.[\w.]+(?:Exception|SyntaxError)[^<\n]{0,140}|Cannot parse {Q}[^<\n]{1,80}{Q}: (?:Encountered|Lexical error)[^<\n]{0,80})
++ org.apache.solr.search.SyntaxError: Cannot parse 'x"'
+= nosql-cassandra | Cassandra error
+/ (com\.datastax\.[\w.]+(?:Exception|Error)[^<\n]{0,120}|SyntaxException: line \d+:\d+[^<\n]{0,120}|cassandra\.(?:protocol|cluster)\.\w+[^<\n]{0,100})
++ SyntaxException: line 1:35 no viable alternative at input
+= nosql-neo4j | Neo4j Cypher error
+/ (Neo\.(?:ClientError|DatabaseError|TransientError)\.[\w.]+[^<\n]{0,140}|org\.neo4j\.[\w.]+Exception)
+. The database rejected a Cypher query. A request value that changes the message can probably change the query (Cypher injection).
++ Neo.ClientError.Statement.SyntaxError: Invalid input
+= nosql-influx | InfluxDB query error
+/ (error parsing query: found [^<\n]{1,80}|compilation failed: error @\d+:\d+[^<\n]{0,100})
++ {"error":"error parsing query: found ', expected"}
+= nosql-dynamo | DynamoDB error
+/ ((?:com\.amazonaws\.dynamodb\.v\d+#|com\.amazonaws\.services\.dynamodbv2\.[\w.]*|botocore\.errorfactory\.)\w+[^<\n]{0,120})
++ {"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException"}
+= ldap-error | LDAP error | high
+/ (javax\.naming\.(?:NameNotFound|directory\.InvalidSearchFilter|Naming|Communication|Authentication|InvalidName)\w*[^<\n]{0,120}|Bad search filter|ldap_(?:search|bind|connect)\(\):? [^<\n]{4,100}|Protocol error occurred|Invalid DN syntax|LDAP: error code \d+[^<\n]{0,100}|ldap\.(?:FILTER_ERROR|INVALID_DN_SYNTAX))
+. A directory search failed. A request value with ( ) * or \ that causes it can probably change the search filter (LDAP injection).
++ [LDAP: error code 49 - 80090308: LdapErr: DSID-0C090334]
+= xpath-error | XPath error | high
+/ (SimpleXMLElement::xpath\(\)[^<\n]{0,100}|XPathException[^<\n]{0,120}|xmlXPathEval: [^<\n]{4,80}|Expression must evaluate to a node-set|Unknown error in XPath|javax\.xml\.xpath\.[\w.]+|org\.apache\.xpath\.[\w.]+|DOMXPath::(?:query|evaluate)\(\)[^<\n]{0,80})
+. An XPath expression failed. A request value with a quote that causes it can probably change the expression (XPath injection).
++ Warning: SimpleXMLElement::xpath(): Invalid expression
+
+# ---- parsers and interpreters
+@desc The response shows a {name}. A value from the request reached this component, and its message tells how the value is used.
+@fix Handle the failure where it happens and answer with a general message; check the input before it reaches the component.
+= xml-parser-error | XML parser error | medium
+/ (org\.xml\.sax\.SAXParseException[^<\n]{0,140}|simplexml_load_string\(\)[^<\n]{0,100}|DOMDocument::load(?:XML|HTML)?\(\)[^<\n]{0,100}|lxml\.etree\.\w+[^<\n]{0,100}|xml\.etree\.ElementTree\.ParseError[^<\n]{0,80}|System\.Xml\.XmlException[^<\n]{0,100}|XMLSyntaxError[^<\n]{0,80}|REXML::ParseException|Nokogiri::XML::SyntaxError)
+. The server parses XML from the request with this library. Test it for external entities (XXE): the message shows the parser and how it reports errors.
++ org.xml.sax.SAXParseException; lineNumber: 1; columnNumber: 1; Content is not allowed in prolog.
+= xml-entity-error | XML external entity error | high
+/ (External entity[^<\n]{0,40}(?:not allowed|failed to load|resolution)[^<\n]{0,60}|I/O warning : failed to load external entity[^<\n]{0,100}|DOCTYPE is disallowed when the feature[^<\n]{0,100}|DTD is prohibited in this XML document|EntitiesForbidden|failed to load external entity[^<\n]{0,100})
+. The message is about DTDs or external entities, so the server reads XML that carries them. “Failed to load” means it tried to fetch one: a sign of XXE.
++ simplexml_load_string(): I/O warning : failed to load external entity "file:///x"
+= xslt-error | XSLT processing error | high
+/ (javax\.xml\.transform\.\w*(?:Exception)[^<\n]{0,120}|XSLTProcessor::\w+\(\)[^<\n]{0,100}|net\.sf\.saxon\.[\w.]+|System\.Xml\.Xsl\.\w+Exception|lxml\.etree\.XSLT\w+Error)
+. A stylesheet was applied to data from the request. If the request can change the stylesheet, that means reading files and often running code.
++ javax.xml.transform.TransformerConfigurationException: Could not compile stylesheet
+= json-parser-error | JSON parser error with internals | low
+/ (com\.fasterxml\.jackson\.[\w.]+Exception[^<\n]{0,140}|Newtonsoft\.Json\.\w+Exception[^<\n]{0,100}|com\.google\.gson\.\w+Exception[^<\n]{0,100}|Unexpected token [^<\n]{1,30} in JSON at position \d+|json: cannot unmarshal [^<\n]{4,100}|JSON::ParserError|json\.decoder\.JSONDecodeError[^<\n]{0,80})
++ {"message":"Unexpected token ' in JSON at position 12"}
+= jackson-type-error | JSON type handling error | high
+/ (Could not resolve type id {Q}[^<\n]{1,100}|(?:InvalidTypeIdException|missing type id property {Q}@?\w+)[^<\n]{0,100}|autoType is not support|JsonMappingException: [^<\n]{0,60}abstract)
+. The server picks a class from the JSON it receives (polymorphic types). With the wrong classes on its path that means running code.
+! Turn off default typing (Jackson), AutoType (fastjson) or TypeNameHandling (Json.NET), or allow a fixed list of types.
++ Could not resolve type id 'foo' as a subtype of
+= yaml-parser-error | YAML parser error | medium
+/ (yaml\.(?:scanner|parser|constructor|composer)\.\w+[^<\n]{0,120}|org\.yaml\.snakeyaml\.[\w.]+|Psych::(?:SyntaxError|DisallowedClass|BadAlias)[^<\n]{0,100}|YAMLException[^<\n]{0,100}|could not determine a constructor for the tag)
+. The server parses YAML from the request. If it uses the full loader, a tagged object in the YAML runs code.
++ yaml.scanner.ScannerError: mapping values are not allowed here
+= deserialize-php | PHP unserialize error | high
+/ (unserialize\(\):? (?:\[[^\]]*\]: )?Error at offset \d+[^<\n]{0,60}|unserialize\(\)[^<\n]{0,80}(?:expects|Unexpected|Function))
+. A value from the request goes into unserialize(). With a suitable class in the application that runs code.
+! Use json_decode() for data that comes from a client, or unserialize() with allowed_classes set to false.
++ Notice: unserialize(): Error at offset 0 of 5 bytes
+= deserialize-java | Java deserialization error | high
+/ (java\.io\.(?:StreamCorrupted|InvalidClass|OptionalData|NotSerializable|WriteAborted)Exception[^<\n]{0,120}|invalid stream header: [0-9A-F]{8}|java\.lang\.ClassCastException[^<\n]{0,60}(?:ObjectInputStream|readObject))
+. Data from the request is read with Java's native deserialization. With a suitable library on the server that runs code.
+! Replace native serialization with JSON, or add a deserialization filter (JEP 290) that allows only your own classes.
++ java.io.StreamCorruptedException: invalid stream header: 61626364
+= deserialize-python | Python unpickling error | high
+/ ((?:_?pickle\.)?UnpicklingError[^<\n]{0,100}|could not find MARK|pickle data was truncated|unpickling stack underflow)
+. Data from the request is read with pickle, which runs code by design.
+! Never unpickle data from a client. Use JSON, and sign anything that has to travel through the browser.
++ _pickle.UnpicklingError: invalid load key, 'a'.
+= deserialize-dotnet | .NET deserialization error | high
+/ (System\.Runtime\.Serialization\.\w*(?:Exception|Formatters)[^<\n]{0,120}|The input stream is not a valid binary format[^<\n]{0,80}|BinaryFormatter\.Deserialize|End of Stream encountered before parsing was completed)
+. Data from the request is read with a .NET formatter that can create any class. That is a known way to run code.
+! Stop using BinaryFormatter, SoapFormatter, NetDataContractSerializer and LosFormatter on data from a client.
++ System.Runtime.Serialization.SerializationException: The input stream is not a valid binary format.
+= deserialize-ruby | Ruby Marshal error | high
+/ (marshal data too short|incompatible marshal file format[^<\n]{0,60}|Marshal\.load[^<\n]{0,60}|undefined class/module \w+[^<\n]{0,60})
+. Data from the request is read with Marshal.load, which can run code.
+! Use JSON for data that comes from a client.
++ TypeError: incompatible marshal file format (can't be read)
+= viewstate-mac-error | ASP.NET ViewState validation error | low
+/ (Validation of viewstate MAC failed[^<\n]{0,100}|The state information is invalid for this page[^<\n]{0,60}|ViewStateException)
+. The ViewState was refused, so its signature is checked. The detailed page still shows versions and paths.
+! Turn custom errors on (customErrors mode="On") and keep the machine key secret.
++ Validation of viewstate MAC failed. If this application is hosted by a Web Farm
+= regex-error | Regular expression error | medium
+/ (preg_(?:match|replace|split)\w*\(\):? [^<\n]{4,100}|java\.util\.regex\.PatternSyntaxException[^<\n]{0,100}|Invalid regular expression: /[^<\n]{1,100}|(?:sre_constants|re)\.error: [^<\n]{4,80})
+. A request value became part of a regular expression. A crafted one can keep the server busy for minutes (ReDoS) or change what is matched.
+! Escape the value before it goes into a pattern, or don't build patterns from input.
++ Invalid regular expression: /(/: Unterminated group
+= eval-error | Evaluated code error | critical | tentative
+/ (eval\(\){Q}d code|File {Q}(?:<|&lt;)string(?:>|&gt;){Q}, line \d+|\(eval at \w[^<\n]{4,100}|\(eval\):\d+:in|assert\(\): (?:Failure evaluating|Assertion)[^<\n]{0,60})
+. The error comes from code that was built at run time. If any part of that code comes from the request, it runs what an attacker writes.
+! Remove eval() and similar calls. Map allowed values to functions instead of building code from text.
++ Parse error: syntax error in /app/x.php(12) : eval()'d code on line 1
+
+# ---- templates
+@desc The response shows a {name}. If a request value is part of the template text (not just a variable in it), this is server-side template injection, which usually ends in running code. Test with the engine's arithmetic, such as 7*7.
+@fix Never build template text from request values: pass them as variables. Answer errors with a general message.
+@sev high
+= template-jinja | Jinja2 template error
+/ (jinja2\.exceptions\.\w+[^<\n]{0,140})
++ jinja2.exceptions.TemplateSyntaxError: unexpected '}'
+= template-mako | Mako or Tornado template error
+/ (Mako Runtime Error|mako\.exceptions\.\w+[^<\n]{0,100}|tornado\.template\.ParseError[^<\n]{0,100})
++ mako.exceptions.SyntaxException: (SyntaxError)
+= template-django | Django template error
+/ (django\.template\.(?:exceptions|base)\.\w+[^<\n]{0,120}|TemplateSyntaxError at /[^<\n]{0,80})
++ django.template.exceptions.TemplateSyntaxError: Could not parse
+= template-twig | Twig template error
+/ (Twig(?:\\+Error\\+\w+|_Error_\w+)[^<\n]{0,120}|Unexpected (?:token|character) {Q}[^<\n]{1,60} in {Q}[^<\n]{1,80}\.twig)
++ Twig\Error\SyntaxError: Unknown
+= template-smarty | Smarty template error
+/ (Smarty(?:Compiler)?Exception[^<\n]{0,120}|Syntax error in template {Q}[^<\n]{1,120}|Smarty error: [^<\n]{4,100})
++ Syntax error in template "string:{" on line 1
+= template-freemarker | FreeMarker template error
+/ (FreeMarker template error[^<\n]{0,120}|freemarker\.(?:core|template)\.\w+[^<\n]{0,120})
++ freemarker.core.InvalidReferenceException: The following has evaluated to null
+= template-velocity | Velocity template error
+/ (org\.apache\.velocity\.[\w.]+(?:Exception|Error)[^<\n]{0,120})
++ org.apache.velocity.exception.ParseErrorException: Encountered
+= template-thymeleaf | Thymeleaf template error
+/ (org\.thymeleaf\.[\w.]+Exception[^<\n]{0,140}|Error resolving (?:fragment|template)[^<\n]{0,20}{Q}[^<\n]{1,100})
++ org.thymeleaf.exceptions.TemplateInputException: Error resolving template [x]
+= template-erb | Ruby view template error
+/ (ActionView::(?:Template::Error|MissingTemplate|SyntaxErrorInTemplate)[^<\n]{0,120}|\(erb\):\d+:in|Haml::SyntaxError|Slim::Parser::SyntaxError|Liquid (?:syntax )?error[^<\n]{0,80})
++ Liquid error: internal
+= template-node | Node.js template error
+/ (Template render error: [^<\n]{4,120}|Parse error on line \d+:\s*[^<\n]{0,40}[\s\S]{0,80}Expecting {Q}[^<\n]{0,60}|\.ejs:\d+[\s\S]{0,20}(?:&gt;&gt;|>>) ?\d+\||\.pug:\d+:\d+|Handlebars\.\w*Exception)
++ Template render error: (unknown path) [Line 1, Column 8]
+= template-go | Go template error
+/ (template: [\w./-]*:\d+(?::\d+)?: [^<\n]{4,120}|html/template:[^<\n]{4,100})
++ template: page:1: unexpected "}" in operand
+= template-razor | Razor view error
+/ (RazorEngine\.[\w.]+|Microsoft\.AspNetCore\.Mvc\.Razor\.[\w.]+Exception|\.cshtml\(\d+,\d+\): error CS\d+[^<\n]{0,100})
++ /Views/Home/Index.cshtml(3,5): error CS1002: ; expected
+= el-spring | Spring expression (SpEL) error | critical
+/ (org\.springframework\.expression\.[\w.]+Exception[^<\n]{0,140}|SpelEvaluationException[^<\n]{0,120}|EL\d{4}E: [^<\n]{4,120})
+. A Spring expression failed to evaluate. If a request value is part of the expression, it can run any Java code.
++ org.springframework.expression.spel.SpelParseException: EL1041E: After parsing a valid expression
+= el-ognl | OGNL expression error | critical
+/ (ognl\.\w*Exception[^<\n]{0,140}|ognl\.OgnlContext|Caught an Ognl exception)
+. An OGNL expression failed to evaluate. If a request value is part of the expression, it can run any Java code (the classic Struts bug).
++ ognl.ExpressionSyntaxException: Malformed OGNL expression
+= el-java | Java expression language error | high
+/ ((?:javax|jakarta)\.el\.\w*Exception[^<\n]{0,140}|org\.mvel2?\.\w+[^<\n]{0,80}|org\.apache\.commons\.jexl\d?\.\w+[^<\n]{0,80}|Failed to parse the expression \[[^<\n]{1,80})
+. An expression failed to evaluate. If a request value is part of the expression, it can often run any Java code.
++ javax.el.ELException: Failed to parse the expression [${x]
+
+# ---- files, commands, network
+@sev medium
+@desc The response shows a {name}. A value from the request probably decides what the server opens, runs or connects to.
+@fix Don't build paths, commands or addresses from request values: look the value up in a list of allowed ones. Answer errors with a general message.
+= file-php-include | PHP include error | high
+/ ((?:include|require)(?:_once)?\((?:[^)<\n]{0,200})\):? ?(?:\[[^\]]*\]: )?(?:[Ff]ailed (?:to open stream|opening)|http:// wrapper is disabled)[^<\n]{0,100}|Failed opening (?:required )?{Q}[^<\n]{1,160}for inclusion)
+. PHP tried to include a file that doesn't exist. If the name comes from the request, an attacker can include other files: file disclosure, often code execution.
++ Warning: include(pages/x.php): failed to open stream: No such file or directory
+= file-php-open | PHP file access error | high
+/ ((?:file_get_contents|fopen|readfile|file|fread|filesize|file_exists|copy|unlink|scandir|opendir|is_file)\([^)<\n]{0,200}\):? (?:\[[^\]]*\]: )?(?:[Ff]ailed to open|stat failed|No such file|Filename cannot be empty|failed to open)[^<\n]{0,100}|open_basedir restriction in effect[^<\n]{0,100})
+. If the path comes from the request, an attacker can probably read other files (path traversal), or make the server fetch a URL (SSRF).
++ Warning: file_get_contents(/var/x): failed to open stream
+= file-node | Node.js file error | high
+/ ((?:ENOENT|EACCES|EISDIR|ENOTDIR): [^<\n]{4,60}, (?:open|stat|lstat|scandir|readdir|unlink|mkdir|rename|access)[^<\n]{0,160})
+. The message shows the full path the server tried to use. If a part of it comes from the request, try path traversal.
++ Error: ENOENT: no such file or directory, open '/app/files/x.pdf'
+= file-python | Python file error | high
+/ ((?:FileNotFoundError|PermissionError|IsADirectoryError|IOError): \[Errno \d+\] [^<\n]{4,160})
+. The message shows the full path the server tried to use. If a part of it comes from the request, try path traversal.
++ FileNotFoundError: [Errno 2] No such file or directory: '/app/x'
+= file-java | Java file error | high
+/ (java\.(?:io\.FileNotFoundException|nio\.file\.\w+Exception): [^<\n]{2,160})
+. The message shows the full path the server tried to use. If a part of it comes from the request, try path traversal.
++ java.io.FileNotFoundException: /opt/app/x (No such file or directory)
+= file-dotnet | .NET file error | high
+/ (Could not find (?:file|a part of the path) {Q}[^<\n]{2,160}|System\.IO\.(?:FileNotFound|DirectoryNotFound|PathTooLong)Exception[^<\n]{0,120}|The given path(?:{Q}|’)s format is not supported)
+. The message shows the full path the server tried to use. If a part of it comes from the request, try path traversal.
++ Could not find file 'C:\app\files\x.pdf'.
+= file-go | Go file error | medium
+/ ((?:open|stat|read|lstat|remove) /[^\s:<]{1,160}: (?:no such file or directory|permission denied|is a directory))
+. The message shows the full path the server tried to use. If a part of it comes from the request, try path traversal.
++ open /srv/data/x: no such file or directory
+= file-upload-error | File upload error with a path | low
+/ (move_uploaded_file\([^<\n]{0,200}\)[^<\n]{0,100}|MaxUploadSizeExceededException[^<\n]{0,100}|MulterError: [^<\n]{4,80})
+. The error shows how uploads are handled and often where they are stored.
++ Warning: move_uploaded_file(/var/www/up/x.png): failed to open stream
+= command-shell-error | Shell error message | critical
+/ ((?:^|[\s>:])(?:/bin/)?(?:sh|bash|dash|ash|zsh|ksh): (?:line )?(?:\d+: )?[^<\n]{0,100}(?:not found|[Ss]yntax error|unexpected (?:EOF|token)|No such file or directory|command not found|[Uu]nterminated quoted string)[^<\n]{0,60})
+. A shell on the server complained. If a request value is part of the command, an attacker can add commands of their own.
+! Start programs directly with a list of arguments instead of through a shell, and never put request values into a command line.
++ sh: 1: Syntax error: Unterminated quoted string
+= command-windows-error | Windows command error | critical
+/ ({Q}[^<\n]{1,80}{Q} is not recognized as an internal or external command|The system cannot find the (?:file|path) specified\.\s*(?:<|\n|$)|The syntax of the command is incorrect|The filename, directory name, or volume label syntax is incorrect)
+. The Windows command interpreter complained. If a request value is part of the command, an attacker can add commands of their own.
+! Start programs directly with a list of arguments instead of through cmd.exe, and never put request values into a command line.
++ 'foo' is not recognized as an internal or external command, operable program or batch file.
+= command-exec-error | Failed program call | high
+/ (Command failed: [^<\n]{4,140}|subprocess\.CalledProcessError[^<\n]{0,140}|java\.io\.IOException: Cannot run program [^<\n]{4,100}|(?:shell_exec|proc_open|passthru|popen|system|exec)\(\):? [^<\n]{4,100}|exit status \d+[^<\n]{0,20}(?:exec|command)|The command {Q}[^<\n]{1,120}{Q} failed)
+. The page runs a program on the server and shows its command line. See whether a request value is part of it.
+! Start programs with a list of arguments, never through a shell, and check values against a list of allowed ones.
++ Error: Command failed: convert /tmp/x.png out.jpg
+= tool-imagemagick | ImageMagick error | medium
+/ ((?:convert|identify|magick|mogrify)(?:-im\d)?(?:\.exe)?: [^<\n]{4,140} @ \w+/\w+\.c/|ImagickException[^<\n]{0,120}|Magick::\w+[^<\n]{0,100}|no decode delegate for this image format[^<\n]{0,80})
+. Uploaded images go through ImageMagick. Old versions read files or run commands from a crafted picture; test with harmless SVG and MVG files.
+! Update ImageMagick, allow only the image formats you need in policy.xml, and check the file type before calling it.
++ convert: no decode delegate for this image format `' @ error/constitute.c/ReadImage/572.
+= tool-ffmpeg | FFmpeg output | medium
+/ (ffmpeg version [\w.-]+ Copyright[^<\n]{0,80}|Invalid data found when processing input)
+. Uploaded media goes through FFmpeg. A crafted playlist can make it read local files or fetch internal addresses.
+! Update FFmpeg, allow only the containers you need, and block the network and file protocols (-protocol_whitelist).
++ ffmpeg version 4.4.2 Copyright (c) 2000-2021 the FFmpeg developers
+= tool-pdf | PDF generator error or signature | low
+/ ((?:wkhtmltopdf|wkhtmltoimage)[^<\n]{0,20}(?:error|exited|failed|--)[^<\n]{0,100}|Error: Failed to load [^<\n]{4,80}, with network status code \d+|TCPDF ERROR: [^<\n]{4,80}|mPDF error: [^<\n]{4,80}|Dompdf\\\w+[^<\n]{0,80}|puppeteer[^<\n]{0,40}TimeoutError)
+. The server turns HTML into PDF. If the HTML contains request values, try an iframe or image that points to an internal address (SSRF) or a local file.
+! Escape request values in the HTML, turn off JavaScript and local file access in the converter, and block its network access.
++ Error: Failed to load http://x/, with network status code 3 and http status code 0
+= tool-exiftool | ExifTool, Ghostscript or LibreOffice output | medium
+/ (ExifTool Version Number\s*:\s*[\d.]+|GPL Ghostscript [\d.]+[^<\n]{0,60}|Error: /\w+ in [^<\n]{2,40}\s+Operand stack|soffice(?:\.bin)?: [^<\n]{4,80})
+. Uploaded files go through this converter. Old versions run commands from a crafted file.
+! Update the converter, run it in a sandbox without network access, and check the file type before calling it.
++ GPL Ghostscript 9.50: Unrecoverable error
+= net-curl-error | Curl error in a response | high
+/ (cURL error \d+: [^<\n]{4,140}|curl: \(\d+\) [^<\n]{4,120}|curl_exec\(\)[^<\n]{0,80}|pycurl\.error[^<\n]{0,80})
+. The server fetches an address and reports what went wrong. If the address comes from the request, it can be used to reach internal systems (SSRF), and the message tells which ports are open.
+! Allow only known hosts, resolve and check the address before connecting, and answer every failure with the same message.
++ cURL error 7: Failed to connect to 10.0.0.5 port 80: Connection refused
+= net-connect-java | Java connection error | high
+/ (java\.net\.(?:UnknownHost|Connect|SocketTimeout|NoRouteToHost|MalformedURL)\w*Exception[^<\n]{0,140}|org\.apache\.http\.(?:conn|client)\.[\w.]+Exception[^<\n]{0,100})
+. The server connects somewhere and reports what went wrong. If the address comes from the request, it can be used to reach internal systems (SSRF).
+! Allow only known hosts, resolve and check the address before connecting, and answer every failure with the same message.
++ java.net.ConnectException: Connection refused (Connection refused)
+= net-connect-node | Node.js connection error | high
+/ ((?:connect|getaddrinfo|read|write) (?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|ECONNRESET|EAI_AGAIN)[^<\n]{0,120})
+. The server connects somewhere and reports what went wrong, with the address. If the address comes from the request, it can be used to reach internal systems (SSRF).
+! Allow only known hosts, resolve and check the address before connecting, and answer every failure with the same message.
++ connect ECONNREFUSED 10.0.0.5:6379
+= net-connect-python | Python connection error | high
+/ ((?:requests|urllib3|httpx|aiohttp)\.(?:exceptions|client_exceptions)?\.?\w*(?:Error|Exception|Timeout)[^<\n]{0,140}|Max retries exceeded with url: [^<\n]{1,100}|urlopen error [^<\n]{4,80})
+. The server connects somewhere and reports what went wrong. If the address comes from the request, it can be used to reach internal systems (SSRF).
+! Allow only known hosts, resolve and check the address before connecting, and answer every failure with the same message.
++ HTTPConnectionPool(host='10.0.0.5', port=80): Max retries exceeded with url: /
+= net-connect-go | Go connection error | high
+/ (dial (?:tcp|udp|unix)[^<\n]{0,80}: (?:connect: |lookup |i/o timeout|no such host)[^<\n]{0,80}|(?:Get|Post) {Q}?https?://[^<\n]{4,120}: (?:dial|context|EOF|x509)[^<\n]{0,80})
+. The server connects somewhere and reports what went wrong, with the address. If the address comes from the request, it can be used to reach internal systems (SSRF).
+! Allow only known hosts, resolve and check the address before connecting, and answer every failure with the same message.
++ dial tcp 10.0.0.5:5432: connect: connection refused
+= net-mail-error | Mail server error | medium
+/ (SMTP (?:Error|connect\(\) failed)[^<\n]{0,120}|mail\(\): [^<\n]{4,120}|(?:javax|jakarta)\.mail\.\w+[^<\n]{0,120}|PHPMailer\\+[\w\\]+|smtplib\.\w+[^<\n]{0,80}|Net::SMTP\w+)
+. The page sends mail and shows the mail server's answer. Try a line break in the name or subject: added headers (Bcc:) turn the form into a spam relay.
+! Use a mail library that refuses line breaks in headers, and answer failures with a general message.
++ SMTP Error: Could not authenticate.
+
+# ---- languages and frameworks
+@sev low
+@desc The response shows a {name}. It names files, classes, functions and versions inside the application, which makes other attacks easier, and shows that this input isn't handled.
+@fix Catch the error, answer with a general message and an error number, write the details to a log on the server, and turn debug mode off in production.
+= err-php-fatal | PHP fatal or uncaught error | medium
+/ (PHP Fatal error: [^<\n]{4,160}|Uncaught (?:\w+\\)*(?:Error|TypeError|Exception|\w+Exception|ValueError|ArgumentCountError)[^<\n]{0,20}: [^<\n]{4,160}|(?:<b>)?Fatal error(?:</b>)?: [^<\n]{4,160})
++ <b>Fatal error</b>:  Uncaught Error: Call to undefined function
+= err-php-notice | PHP warning or notice
+/ (<b>(?:Warning|Notice|Deprecated|Strict Standards)</b>:\s+[^\n]{4,200}? in <b>[^<\n]{2,200}</b> on line <b>\d+</b>)
++ <b>Notice</b>:  Undefined variable: x in <b>/app/a.php</b> on line <b>3</b>
+= err-php-parse | PHP parse error | medium
+/ ((?:<b>)?Parse error(?:</b>)?: +(?:syntax error, )?[^<\n]{4,120} in (?:<b>)?[^<\n]{2,160})
++ <b>Parse error</b>: syntax error, unexpected '}' in <b>/app/a.php</b>
+= err-php-limits | PHP memory or time limit reached | medium
+/ (Maximum execution time of \d+ seconds? exceeded|Allowed memory size of \d+ bytes exhausted[^<\n]{0,60})
+. A request used up PHP's time or memory limit. An attacker who finds which value causes it can slow the site down with few requests.
+! Limit sizes and page lengths before doing the work, and turn display_errors off.
++ Maximum execution time of 30 seconds exceeded
+= err-php-headers | PHP headers already sent
+/ (Cannot modify header information - headers already sent by \(output started at [^<\n]{4,160})
+. Security headers, cookies or a redirect were not sent because output had begun. A redirect that fails this way leaves the protected page visible.
++ Warning: Cannot modify header information - headers already sent by (output started at /app/a.php:3)
+= err-java-npe | Java NullPointerException
+/ (java\.lang\.NullPointerException[^<\n]{0,140})
++ java.lang.NullPointerException: Cannot invoke "String.length()"
+= err-java-trace | Java stack trace
+/ ((?:Caused by: |Exception in thread {Q}[\w-]+{Q} )[\w.$]+(?:Exception|Error)[^<\n]{0,140}|\tat [\w.$]+\([\w$]+\.java:\d+\))
++ 	at com.shop.UserController.get(UserController.java:42)
+= err-java-class | Java class loading error | medium
+/ (java\.lang\.(?:ClassNotFound|NoClassDefFound|NoSuchMethod|ClassCast|IllegalAccess|Instantiation)\w*[^<\n]{0,140})
+. A class name was looked up and not found. If the name comes from the request, an attacker can choose which class is loaded.
++ java.lang.ClassNotFoundException: com.shop.Foo
+= err-java-number | Java input conversion error
+/ (java\.lang\.(?:NumberFormat|IllegalArgument|ArrayIndexOutOfBounds|StringIndexOutOfBounds|IndexOutOfBounds)Exception[^<\n]{0,140}|Failed to convert value of type {Q}[\w.\[\]]+{Q}[^<\n]{0,140})
++ java.lang.NumberFormatException: For input string: "1'"
+= err-servlet | Java servlet exception page
+/ (javax\.servlet\.ServletException[^<\n]{0,120}|jakarta\.servlet\.ServletException[^<\n]{0,120}|org\.apache\.jasper\.\w+[^<\n]{0,100}|An exception occurred processing (?:JSP page )?\[?/[^<\n]{2,100})
++ org.apache.jasper.JasperException: An exception occurred
+= err-spring-whitelabel | Spring Boot Whitelabel error page
+/ (Whitelabel Error Page[\s\S]{0,200}?This application has no explicit mapping for /error)
++ <h1>Whitelabel Error Page</h1><p>This application has no explicit mapping for /error, so you are seeing this as a fallback.</p>
+= err-spring-trace | Spring Boot error with trace | medium
+/ "trace"\s*:\s*"([\w.$]+(?:Exception|Error)[^"\n]{0,160})
+. Spring Boot adds the full Java stack trace to its JSON errors.
+! Set server.error.include-stacktrace=never (and include-message=never) in production.
++ {"status":500,"error":"Internal Server Error","trace":"java.lang.IllegalStateException: x\r\n\tat com.shop"}
+= err-struts | Struts problem report | medium
+/ (Struts Problem Report|There is no Action mapped for (?:namespace|action name)[^<\n]{0,100}|com\.opensymphony\.xwork2\.[\w.]+)
+. Struts is running in development mode or shows its own errors. devMode evaluates OGNL from the request, which runs code.
+! Set struts.devMode to false and update Struts.
++ <title>Struts Problem Report</title>
+= err-grails-play | Grails or Play framework error page | medium
+/ (Grails Runtime Exception|<title>Action not found</title>|<title>Execution exception</title>|play\.api\.[\w.]+Exception|play\.core\.[\w.]+)
++ <title>Execution exception</title>
+= err-websphere | IBM WebSphere error code
+/ (SRVE\d{4}E: [^<\n]{4,140}|SECJ\d{4}E: [^<\n]{4,100})
++ Error 500: SRVE0777E: Exception thrown by application class
+= err-weblogic | Oracle WebLogic error
+/ (BEA-\d{6}[^<\n]{0,100}|weblogic\.[\w.]+Exception[^<\n]{0,100}|<TITLE>Error 404--Not Found</TITLE>)
++ <TITLE>Error 404--Not Found</TITLE>
+= err-jetty | Jetty error page with cause
+/ (Powered by Jetty://[\s\S]{0,20}|<h3>Caused by:</h3><pre>[^<\n]{4,160})
++ <hr><a href="http://eclipse.org/jetty">Powered by Jetty:// 9.4.48</a><hr/>
+= err-quarkus | Quarkus, Micronaut or Vert.x error page | medium
+/ (Error handling [0-9a-f-]{36}-\d+, [\w.$]+Exception[^<\n]{0,100}|io\.(?:quarkus|vertx|micronaut)\.[\w.]+Exception[^<\n]{0,100})
++ Error handling 1b2c3d4e-1111-2222-3333-444455556666-1, org.jboss.resteasy.spi.UnhandledException: x
+= err-coldfusion | ColdFusion or Lucee error | medium
+/ (The error occurred in (?:</?\w+>)*[A-Za-z/][^<\n]{3,160}: line \d+|coldfusion\.[\w.]+Exception|lucee\.runtime\.[\w.]+|Element \w+ is undefined in \w+\.)
++ The error occurred in C:/inetpub/shop/index.cfm: line 12
+= err-dotnet | .NET exception
+/ (System\.(?:NullReference|FormatException|InvalidOperation|Argument\w*|IndexOutOfRange|InvalidCast|Collections\.Generic\.KeyNotFound|OutOfMemory|Reflection\.TargetInvocation|Web\.Http\w+)(?:Exception)?[^<\n]{0,140})
++ System.NullReferenceException: Object reference not set to an instance of an object.
+= err-dotnet-request | ASP.NET request validation error
+/ (A potentially dangerous Request\.\w+ value was detected from the client[^<\n]{0,120})
+. ASP.NET blocked markup in the request, so its filter is on. The filter isn't a full protection from XSS: test other forms and encodings.
+! Encode output everywhere, show a general error page, and don't rely on request validation alone.
++ A potentially dangerous Request.QueryString value was detected from the client (q="<b").
+= err-dotnet-compile | ASP.NET compilation or parser error | medium
+/ (Compiler Error Message: (?:</?\w+>|\s)*CS\d{4}[^<\n]{0,120}|Parser Error Message: [^\n]{4,160}|<b>\s*Source File:\s*</b>[^<\n]{3,160})
+. The page prints lines of the application's source code around the error.
++ <b> Source File: </b> c:\inetpub\shop\default.aspx
+= err-dotnet-json | ASP.NET Web API exception details | medium
+/ "ExceptionMessage"\s*:\s*"([^"\n]{2,200})
+. The API answers with exception type and stack trace.
+! Set IncludeErrorDetailPolicy to Never (or LocalOnly).
++ {"Message":"An error has occurred.","ExceptionMessage":"Sequence contains no elements","ExceptionType":"System.InvalidOperationException"}
+= err-aspnetcore-problem | ASP.NET Core developer exception | medium
+/ (<title>Internal Server Error</title>[\s\S]{0,400}?class="titleerror"|"exception"\s*:\s*\{\s*"details"\s*:\s*"[^"\n]{4,160}|HEADERS\r?\n=======)
+. The developer exception page is on: it shows the stack trace, the request's cookies and headers, and source lines.
+! Call UseDeveloperExceptionPage only in Development, and set ASPNETCORE_ENVIRONMENT=Production.
++ System.Exception: x HEADERS
++ =======
+= err-asp-classic | Classic ASP error | medium
+/ (Microsoft VBScript (?:runtime|compilation) (?:</font>\s*<font[^>]*>)?error[^<\n]{0,100}|ADODB\.\w+ (?:</font>\s*<font[^>]*>)?error[^<\n]{0,100}|Active Server Pages[^<\n]{0,20}error)
++ Microsoft VBScript runtime error '800a000d' Type mismatch
+= err-python-trace | Python traceback | medium
+/ (File {Q}[^"'<&\n]{2,200}\.py{Q}, line \d+, in [\w<>&;]+)
++   File "/app/views.py", line 12, in index
+= err-python-type | Python exception
+/ \b((?:TypeError|KeyError|AttributeError|ValueError|IndexError|ZeroDivisionError|UnboundLocalError|NameError|UnicodeDecodeError|ModuleNotFoundError|ImportError): (?:{Q}|unsupported|invalid literal|list index|division|local variable|name |expected|can only|No module|cannot import|int\(\)|not all)[^<\n]{2,140})
++ ValueError: invalid literal for int() with base 10: '1x'
+= err-pyramid-flask | Python web framework debug page | medium
+/ (<title>[^<]{0,80}// Werkzeug Debugger|pyramid_debugtoolbar|The debugger caught an exception in your WSGI application|CherryPy</a> [\d.]+|Bottle v[\d.]+ server|EVALEX = true)
+. The debug page can include a Python console. Whoever gets past its PIN runs code on the server.
+! Start the application without debug mode, behind a production server.
++ <script>var EVALEX = true, SECRET = "x";</script>
+= err-pydantic | FastAPI validation details | info
+/ ("detail"\s*:\s*\[\s*\{\s*"(?:type|loc)"\s*:[^\n]{0,200}"msg")
+. The API answers a bad request with the names and types of the fields it expects: useful for finding undocumented parameters.
+! Fine for a public API. For an internal one, answer validation errors with a shorter message.
++ {"detail":[{"type":"missing","loc":["body","role"],"msg":"Field required"}]}
+= err-node-trace | Node.js stack trace | medium
+/ (at (?:[\w.<> \[\]$]{1,80} \()?(?:file://)?(?:/|[A-Za-z]:\\)[^\s()<>\n]{1,200}\.(?:js|mjs|cjs|ts):\d+:\d+\)?|node:internal/[\w/]+:\d+)
++ Error: x<br> &nbsp; at Layer.handle (/app/node_modules/express/lib/router/layer.js:95:5)
+= err-node-type | JavaScript runtime error from the server
+w response.status ^5
+/ ((?:TypeError|ReferenceError|RangeError): (?:Cannot (?:read|set|destructure|convert)|[\w.$]+ is not (?:a function|defined|iterable)|Invalid|Class)[^<\n]{2,140})
++ TypeError: Cannot read properties of undefined (reading 'id')
++s 500
+= err-node-module | Node.js missing module error | medium
+/ (Cannot find module {Q}[^"'<&\n]{1,160}{Q}[^<\n]{0,60}|MODULE_NOT_FOUND)
+. A module name was looked up and not found. If the name comes from the request, an attacker can load other files.
++ Error: Cannot find module './lang/x'
+= err-next | Next.js or Nuxt server error | info
+/ (Application error: a (?:server|client)-side exception has occurred[^<\n]{0,80}|id="__next_error__"|__NUXT_ERROR__|"statusCode":500,"(?:name|message)":"[^"]*Error)
++ <html id="__next_error__">
+= err-graphql-stack | GraphQL error with stack trace | medium
+/ ("(?:stacktrace|exception)"\s*:\s*(?:\[\s*"[^"\n]{4,160}|\{\s*"(?:stacktrace|name|message|errors|code)"[^\n]{0,120}))
+. The GraphQL server adds the stack trace to its errors.
+! Set includeStacktraceInErrorResponses to false (Apollo), or NODE_ENV=production.
++ {"errors":[{"message":"x","extensions":{"code":"INTERNAL","stacktrace":["TypeError: x","at y"]}}]}
+= err-ruby-nil | Ruby exception | low
+/ (undefined (?:local variable or )?method [\x60'"&#39;quot]+[\w?!=]+[^<\n]{0,20}for [^<\n]{3,120}|NoMethodError[^<\n]{0,100}|(?:ActionController|ActiveModel|ActionDispatch)::\w+[^<\n]{0,120})
++ undefined method `name' for nil:NilClass
+= err-rails-route | Rails routing error with route list | medium
+/ (No route matches \[[A-Z]+\] {Q}[^<\n]{1,120}|Rails\.root: [^<\n]{2,120})
+. Rails runs in development mode: its error page lists every route and the application's folder.
+! Set RAILS_ENV=production and config.consider_all_requests_local = false.
++ Rails.root: /home/deploy/shop
+= err-sinatra | Sinatra error page
+/ (Sinatra doesn(?:{Q}|’)t know this ditty|Sinatra::\w+)
++ <h2>Sinatra doesn’t know this ditty.</h2>
+= err-go-panic | Go panic | medium
+/ (panic: (?:runtime error: )?[^<\n]{4,140}|goroutine \d+ \[running\]:[^<\n]{0,60}|runtime error: (?:invalid memory address|index out of range|slice bounds|integer divide)[^<\n]{0,80})
++ goroutine 12 [running]:
+= err-go-strconv | Go input conversion error
+/ (strconv\.\w+: parsing {Q}[^<\n]{0,80}: (?:invalid syntax|value out of range)|(?:Key|Error): {Q}[\w.]+{Q} Error:Field validation for {Q}\w+{Q}[^<\n]{0,60}|parsing time {Q}[^<\n]{2,80})
++ strconv.Atoi: parsing "1'": invalid syntax
+= err-rust-panic | Rust panic
+/ (thread {Q}[\w-]+{Q} panicked at [^<\n]{2,160}|called \x60(?:Result|Option)::\w+\(\)\x60 on an? [^<\n]{2,100})
++ thread 'main' panicked at src/main.rs:4:5
+= err-elixir | Elixir or Phoenix error | medium
+/ (\*\* \((?:\w+\.)*\w+Error\) [^<\n]{4,140}|Phoenix\.Router\.NoRouteError|Ecto\.\w+Error[^<\n]{0,100}|<title>\w+(?:\.\w+)*Error at (?:GET|POST) /)
++ ** (Ecto.NoResultsError) expected at least one result but got none
+= err-perl | Perl error
+/ (\bat (?:/|[A-Za-z]:\\)[^\s<\n]{1,160}\.(?:pl|pm|cgi) line \d+|Software error:\s*</h1>|Can(?:{Q}|’)t locate \S+\.pm in @INC[^<\n]{0,100}|Premature end of script headers)
++ Undefined subroutine &main::x called at /var/cgi/a.pl line 3.
+= err-lua | Lua or OpenResty error
+/ (\.lua:\d+: [^<\n]{4,120}|attempt to (?:index|call|concatenate|compare) (?:a |field |local |global )[^<\n]{2,80})
++ lib/a.lua:12: attempt to index a nil value
+= err-lambda | AWS Lambda error details | medium
+/ ("errorMessage"\s*:\s*"[^"\n]{0,160}"\s*,\s*"errorType"\s*:\s*"[^"\n]{1,80}")
+. The Lambda function returned its raw error, usually with a stack trace that shows file names under /var/task.
+! Catch errors in the handler and return a general answer; use proxy integration so errors aren't passed on.
++ {"errorMessage":"'id'","errorType":"KeyError","stackTrace":[]}
+= err-lambda-path | Serverless function path
+/ (/var/task/[\w./-]{2,120}|/workspace/(?:node_modules|main\.py|index\.js)[\w./-]{0,80}|/home/site/wwwroot/[\w./-]{2,100})
+. The path shows that the code runs as a cloud function. Its environment variables usually hold cloud credentials.
++ at handler (/var/task/index.js:3)
+= err-worker | Cloudflare Worker exception | low
+/ (Worker threw exception|Error 1101[^<\n]{0,60})
+. A Cloudflare Worker crashed on this request.
++ <title>Worker threw exception</title>
+= err-s3-signature | S3 signature error with details
+/ (<Code>SignatureDoesNotMatch</Code>[\s\S]{0,300}?<AWSAccessKeyId>[A-Z0-9]{16,}</AWSAccessKeyId>)
+. S3 shows how the signature was calculated, with the access key ID and the canonical request.
++ <Error><Code>SignatureDoesNotMatch</Code><Message>x</Message><AWSAccessKeyId>ASIA{U16}</AWSAccessKeyId>
+= err-varnish | Varnish or CDN internal error | info
+/ (Guru Meditation:[\s\S]{0,60}XID: ?\d+|upstream connect error or disconnect/reset before headers[^<\n]{0,120}|no Route matched with those values|The proxy server could not handle the request)
+. The error comes from the proxy in front of the application and shows which product it is.
++ upstream connect error or disconnect/reset before headers. reset reason: connection failure
+= err-squid | Proxy error page with details | low
+/ (Generated [^<\n]{5,60} by [\w.-]+ \(squid/[\d.]+\)|The following error was encountered while trying to retrieve the URL)
+. The proxy's error page shows its host name and version. If you chose the address it tried to fetch, this is an open proxy or SSRF.
++ Generated Mon, 01 Jan 2024 by proxy01.shop.example (squid/4.10)
+= err-kubernetes | Kubernetes API error | medium
+/ ("kind"\s*:\s*"Status"[\s\S]{0,300}?"reason"\s*:\s*"\w+"[\s\S]{0,80}?"code"\s*:\s*\d{3})
+. The answer comes from the Kubernetes API server, so the cluster's API can be reached from here.
+! Restrict the API server to the networks that administer the cluster.
++ {"kind":"Status","apiVersion":"v1","status":"Failure","message":"x","reason":"Forbidden","details":{},"code":403}
+= err-grpc | GRPC error details
+/ (rpc error: code = \w+ desc = [^<\n]{0,140})
++ rpc error: code = Unavailable desc = connection error
+= err-soap | SOAP fault with details
+/ (<(?:\w+:)?(?:faultstring|Reason|Text)[^>]*>[^<]{0,40}(?:Exception|\.java|at System\.|ORA-|SQL)[^<]{0,160}|<(?:\w+:)?ExceptionDetail\b)
+. The web service returns internal exception text in its fault.
+! Set includeExceptionDetailInFaults to false (WCF), or map exceptions to general faults.
++ <faultstring>java.lang.NullPointerException</faultstring>
+= err-odata | OData inner error | medium
+/ ("innererror"\s*:\s*\{\s*"(?:message|type|stacktrace)"[^\n]{0,160})
++ {"error":{"code":"","message":"x","innererror":{"message":"y","type":"System.Exception","stacktrace":""}}}
+= err-wordpress | WordPress critical error | info
+/ (There has been a critical error on this website[^<\n]{0,60}|WordPress database error[^<\n]{0,20}(?:\[|:)[^\n]{0,160})
++ <p>There has been a critical error on this website.</p>
+= err-drupal | Drupal error message | low
+/ (The website encountered an unexpected error\. [^<\n]{4,60}<br[^\n]{0,200}|Drupal\\+[\w\\]+Exception[^<\n]{0,120})
++ The website encountered an unexpected error. Try again later.<br /><br /><em class="placeholder">Error</em>
+= err-magento | Magento error report | low
+/ (There has been an error processing your request[\s\S]{0,300}?Error log record number:?\s*(?:<[^>]+>)*\s*[\w-]*|Magento\\+Framework\\+[\w\\]+Exception)
++ <h1>There has been an error processing your request</h1><p>Exception printing is disabled by default</p><p>Error log record number: 1234</p>
+= err-joomla-typo3 | Joomla, TYPO3 or Moodle error | low
+/ (JLIB_\w+|TYPO3\\+CMS\\+[\w\\]+Exception|Oops, an error occurred! Code: \d+|<div[^>]*>Debug info: [^<\n]{4,120}|Error code: \w+exception)
++ Oops, an error occurred! Code: 20240101120000ab12
+= err-salesforce | Salesforce Apex error | medium
+/ (System\.\w+Exception: [^<\n]{0,100}[\s\S]{0,60}(?:Class|Trigger)\.[\w.]+: line \d+|"exceptionType":"System\.\w+")
++ System.QueryException: List has no rows\n\nClass.UserCtrl.get: line 12, column 1
+= err-sap | SAP application error | medium
+/ (ABAP [Rr]untime [Ee]rror[^<\n]{0,100}|500 SAP Internal Server Error|CX_SY_\w+|Runtime Errors?\s+[A-Z_]{6,30})
++ <title>500 SAP Internal Server Error</title>
+= err-assertion | Assertion or debug output | low
+/ (AssertionError(?:: | \[ERR_ASSERTION\])[^<\n]{0,100}|<pre>\s*array\(\d+\) \{|\bobject\([\w\\]+\)#\d+ \(\d+\) \{|print_r\(\)|<pre>Array\s*\()
+. The page prints a variable for debugging.
++ <pre>array(2) { ["id"]=> int(1) }</pre>

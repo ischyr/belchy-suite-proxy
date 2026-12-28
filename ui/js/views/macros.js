@@ -1,6 +1,7 @@
 // Macros (like Burp Pro): collect requests, arrange them into a flow of repeated steps,
 // carry cookies and extracted values ({{csrf}}) between them, run the flow and inspect every
 // request/response. Intruder can run a macro every N requests (Session handling).
+import { sidePanels } from '../inspector.js';
 import { h, toast, split, debounce, parseUrlTarget, toggleSwitch, contextMenu, formDialog, confirmDialog, statusClass, fmtBytes, esc, modal, toEditorText } from '../util.js';
 import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
@@ -580,7 +581,7 @@ export function init(root) {
   actions = createActionsPanel({ tool: 'macros', getCtx: actionCtx, applyRequest: applyActionRequest, onToggle: () => actBtn.sync() });
   const actBtn = actionsToggle(actions);
   toolbar.insertBefore(actBtn, totalTag);
-  root.append(toolbar, h('div', { class: 'insp-wrap mac-wrap' }, h('div', { class: 'insp-main' }, h('div', { class: 'subviews' }, build, results)), actions.el));
+  root.append(toolbar, sidePanels(h('div', { class: 'insp-wrap mac-wrap' }, h('div', { class: 'insp-main' }, h('div', { class: 'subviews' }, build, results)), actions.el), actions));
   on('actions-changed', () => { renderHooks(); renderRequests(); });
 
   renderAll();

@@ -10,6 +10,9 @@ mod bodystore;
 mod bypass;
 mod ca;
 mod checks;
+mod facts;
+mod findings;
+mod passivepack;
 mod client;
 mod csrfpoc;
 mod coverage;
@@ -33,6 +36,7 @@ mod assistant;
 mod params;
 mod importer;
 mod upstream;
+mod untouched;
 mod urlx;
 mod ratelimit;
 mod cache;
@@ -44,6 +48,7 @@ mod notify;
 mod aiscan;
 mod copilot;
 mod profiles;
+mod practice;
 mod floatbar;
 mod tray;
 mod cdp;
@@ -218,6 +223,9 @@ fn main() {
             commands::window_new,
             commands::window_focus,
             commands::apispec_build,
+            commands::untouched_view,
+            commands::untouched_mark,
+            commands::untouched_request,
             commands::coverage_map,
             commands::trash_list,
             commands::trash_restore,
@@ -304,6 +312,8 @@ fn main() {
             commands::checks_delete,
             commands::checks_set_enabled,
             commands::checks_enable_all,
+            commands::checks_set_many,
+            commands::checks_source,
             commands::files_list,
             commands::files_candidates,
             commands::tokenjar_build,
@@ -349,6 +359,9 @@ fn main() {
             commands::checks_set_extension,
             commands::issues_list,
             commands::issue_get,
+            commands::issue_places,
+            commands::issues_search,
+            commands::issue_places_delete,
             commands::issues_delete,
             commands::issues_clear,
             commands::issue_add,
@@ -557,6 +570,10 @@ fn main() {
             commands::project_list,
             commands::project_temp,
             commands::project_create,
+            commands::project_edit,
+            commands::privacy_set,
+            commands::practice_start,
+            commands::practice_stop,
             commands::project_open,
             commands::project_save_as,
             commands::project_delete,

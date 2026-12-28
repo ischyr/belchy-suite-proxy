@@ -1,6 +1,6 @@
 [package]
 name = "belchy"
-version = "0.5.0"
+version = "0.6.0"
 description = "Belchy - a fast intercepting HTTP(S) proxy for web security testing"
 edition = "2021"
 
@@ -39,6 +39,9 @@ similar = "2"
 parking_lot = "0.12"
 anyhow = "1"
 regex = "1"
+# passive check packs: one pass over a body finds which checks can match at all
+aho-corasick = "1"
+regex-syntax = "0.8"
 # project storage (official driver; rustls TLS, mongodb+srv DNS support)
 mongodb = { version = "3", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

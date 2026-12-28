@@ -12,7 +12,7 @@ export function h(tag, attrs = {}, ...children) {
     else if (k === 'text') el.textContent = v;
     else if (k === 'html') el.innerHTML = v; // only ever used with trusted/escaped markup
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') for (const [p, x] of Object.entries(v)) p.startsWith('--') ? el.style.setProperty(p, x) : (el.style[p] = x);
     else if (k === 'value') el.value = v;
     else if (v === true) el.setAttribute(k, '');
     else el.setAttribute(k, v);
@@ -434,6 +434,8 @@ export function split([a, b], { dir = 'h', key = null, initial = 0.5, min = 90 }
   apply();
   gutter.addEventListener('mousedown', (e) => {
     e.preventDefault();
+    // on a narrow page two columns stand below each other (styles.css)
+    const dir = getComputedStyle(el).flexDirection === 'row' ? 'h' : 'v';
     const rect = el.getBoundingClientRect();
     const total = dir === 'h' ? rect.width : rect.height;
     document.body.classList.add(dir === 'h' ? 'resizing-h' : 'resizing-v');

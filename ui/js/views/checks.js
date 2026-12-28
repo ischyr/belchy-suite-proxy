@@ -44,6 +44,7 @@ let dirty = false;
 let issues = [];
 let sevFilter = new Set();
 let issueQuery = '';
+let addressHits = new Set(); // issues with an address that matches the search (the backend knows them all)
 const scans = new Map(); // id -> { done, total, finished, issues, label }
 
 let modeSeg, issuesBadge, listEl, filterIn, editor, edTitle, edStatus, saveBtn, delBtn, subviews;
@@ -161,11 +162,11 @@ function covRow(it) {
   let by, action = null;
   if (it.status === 'live' || it.status === 'off') {
     const n = it.matched.length;
-    by = h('span', { class: 'cov-by' + (it.status === 'off' ? ' cov-muted' : ''), title: it.matched.map((c) => c.name).join(', ') },
+    by = h('span', { class: 'cov-by' + (it.status === 'off' ? ' cov-muted' : ''), title: it.matched.slice(0, 20).map((c) => c.name).join(', ') + (it.matched.length > 20 ? `, and ${it.matched.length - 20} more` : '') },
       `${n} check${n === 1 ? '' : 's'}`,
       it.tool ? h('a', { class: 'cov-link', onclick: () => emit('navigate', it.tool) }, ` · ${TOOL_LABEL[it.tool] || it.tool}`) : null,
       it.note ? h('span', { class: 'cov-note' }, ' — ' + it.note) : null);
-    if (it.status === 'off') action = h('button', { class: 'btn ghost sm', onclick: async () => { for (const c of it.matched) await invoke('checks_set_enabled', { id: c.id, enabled: true }); await loadChecks(); } }, 'Turn on');
+    if (it.status === 'off') action = h('button', { class: 'btn ghost sm', onclick: async () => { await invoke('checks_set_many', { ids: it.matched.map((c) => c.id), enabled: true }); await loadChecks(); } }, 'Turn on');
     else action = h('a', { class: 'cov-link cov-view', onclick: () => { setMode('checks'); filterIn.value = it.matched[0].name; renderList(); } }, 'View');
   } else if (it.status === 'tool') {
     by = h('span', { class: 'cov-by' }, h('a', { class: 'cov-link', onclick: () => emit('navigate', it.tool) }, TOOL_LABEL[it.tool] || it.tool), it.note ? h('span', { class: 'cov-note' }, ' — ' + it.note) : null);
@@ -181,35 +182,74 @@ function covRow(it) {
     h('div', { class: 'cov-act' }, action));
 }
 
+/** Groups the user opened ({ key: true | false }); all start closed. */
+const OPEN_KEY = 'checks-open';
+let openGroups = {};
+try { openGroups = JSON.parse(localStorage.getItem(OPEN_KEY)) || {}; } catch { /* first run */ }
+
+function checkRow(c, onToggle) {
+  const on = h('input', { type: 'checkbox', title: c.error ? 'Fix the errors to enable' : 'Enabled', disabled: !!c.error });
+  on.checked = c.enabled && !c.error;
+  on.addEventListener('click', (e) => e.stopPropagation());
+  on.addEventListener('change', async () => {
+    await invoke('checks_set_enabled', { id: c.id, enabled: on.checked });
+    c.enabled = on.checked;
+    row.classList.toggle('off', !on.checked);
+    onToggle();
+  });
+  const from = { file: '', native: ' · built-in', pack: ' · built-in' }[c.origin] ?? ' · from ' + c.origin.replace(/^ext:/, '');
+  const row = h('div', { class: 'chk-row' + (c.file === selected ? ' sel' : '') + (c.enabled && !c.error ? '' : ' off'), title: c.error || c.description || c.id },
+    on,
+    h('div', { class: 'chk-text' },
+      h('div', { class: 'chk-name' }, h('span', { class: 'chk-name-t' }, c.name)),
+      h('div', { class: 'chk-sub' }, c.error ? c.error : `${c.id}${c.kind === 'active' ? ' · per ' + c.run_for : ''}${from}`)),
+    c.severity ? h('span', { class: `sev sev-${c.severity}` }, SEV_LABEL[c.severity]) : h('span', { class: 'sev sev-error' }, 'error'));
+  row.addEventListener('click', () => select(c.file));
+  return row;
+}
+
 function renderList() {
   const q = filterIn.value.trim().toLowerCase();
+  const top = listEl.scrollTop;
   listEl.textContent = '';
-  const groups = [['passive', 'Passive — run on proxy traffic'], ['active', 'Active — send payloads'], ['error', 'With errors']];
-  for (const [key, title] of groups) {
-    const items = checks.filter((c) => (key === 'error' ? !!c.error : c.kind === key && !c.error))
-      .filter((c) => !q || `${c.name} ${c.id} ${(c.tags || []).join(' ')}`.toLowerCase().includes(q));
+  const packs = [...new Set(checks.filter((c) => c.pack).map((c) => c.pack))];
+  const groups = [
+    ['passive', 'Passive: run on proxy traffic', (c) => c.kind === 'passive' && !c.error && !c.pack],
+    ['active', 'Active: send payloads', (c) => c.kind === 'active' && !c.error],
+    ['error', 'With errors', (c) => !!c.error],
+    ...packs.map((p) => [p, `Passive: ${p}`, (c) => c.pack === p]),
+  ];
+  for (const [key, title, test] of groups) {
+    const all = checks.filter(test);
+    const items = q ? all.filter((c) => `${c.name} ${c.id} ${(c.tags || []).join(' ')} ${c.severity}`.toLowerCase().includes(q)) : all;
     if (!items.length) continue;
-    listEl.append(h('div', { class: 'chk-group' }, title, h('span', { class: 'insp-count' }, String(items.length))));
-    for (const c of items) {
-      const on = h('input', { type: 'checkbox', title: c.error ? 'Fix the errors to enable' : 'Enabled', disabled: !!c.error });
-      on.checked = c.enabled && !c.error;
-      on.addEventListener('click', (e) => e.stopPropagation());
-      on.addEventListener('change', async () => {
-        await invoke('checks_set_enabled', { id: c.id, enabled: on.checked });
-        c.enabled = on.checked;
-        row.classList.toggle('off', !on.checked);
-      });
-      const row = h('div', { class: 'chk-row' + (c.file === selected ? ' sel' : '') + (c.enabled && !c.error ? '' : ' off'), title: c.error || c.id },
-        on,
-        h('div', { class: 'chk-text' },
-          h('div', { class: 'chk-name' }, h('span', { class: 'chk-name-t', title: c.name }, c.name)),
-          h('div', { class: 'chk-sub' }, c.error ? c.error : `${c.id} · ${c.kind === 'active' ? 'per ' + c.run_for : 'passive'}${c.origin === 'file' ? '' : c.origin === 'native' ? ' · built-in' : ' · from ' + c.origin.replace(/^ext:/, '')}`)),
-        c.severity ? h('span', { class: `sev sev-${c.severity}` }, SEV_LABEL[c.severity]) : h('span', { class: 'sev sev-error' }, 'error'));
-      row.addEventListener('click', () => select(c.file));
-      listEl.append(row);
-    }
+    const open = q ? true : openGroups[key] ?? false;
+    const n = h('span', { class: 'insp-count' });
+    const sw = h('input', { type: 'checkbox', disabled: key === 'error' });
+    const count = () => {
+      const on = items.filter((c) => c.enabled && !c.error).length;
+      n.textContent = on === items.length ? String(on) : `${on} of ${items.length} on`;
+      sw.checked = on === items.length;
+      sw.indeterminate = on > 0 && on < items.length;
+      sw.title = on === items.length ? 'Turn this group off' : 'Turn this whole group on';
+    };
+    count();
+    sw.addEventListener('click', (e) => e.stopPropagation());
+    sw.addEventListener('change', async () => {
+      await invoke('checks_set_many', { ids: items.map((c) => c.id), enabled: sw.checked });
+      items.forEach((c) => (c.enabled = sw.checked));
+      renderList();
+    });
+    const head = h('div', { class: 'chk-group' + (open ? ' open' : ''), role: 'button', tabindex: '0', 'aria-expanded': String(open) },
+      key === 'error' ? null : sw, h('span', { class: 'chk-caret', html: icon('chevron') }), h('span', { class: 'chk-group-t' }, title), n);
+    const toggle = () => { if (q) return; openGroups[key] = !open; localStorage.setItem(OPEN_KEY, JSON.stringify(openGroups)); renderList(); };
+    head.addEventListener('click', toggle);
+    head.addEventListener('keydown', (e) => { if (e.target === head && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); } });
+    listEl.append(head);
+    if (open) for (const c of items) listEl.append(checkRow(c, count));
   }
   if (!listEl.childNodes.length) listEl.append(es.note(q ? es.noMatch('') : es.idle('No checks yet', 'Press New check to write one.'), 'sm'));
+  listEl.scrollTop = top;
 }
 
 async function select(file) {
@@ -221,9 +261,16 @@ async function select(file) {
   openCheck(file);
 }
 
-function openCheck(file) {
+let openToken = 0;
+async function openCheck(file) {
+  const my = ++openToken;
   const c = checks.find((x) => x.file === file);
   const readOnly = !!c && c.origin !== 'file';
+  // hundreds of built-in checks: their text is only fetched when one is opened
+  if (c && c.origin === 'pack' && !c.source) {
+    c.source = await invoke('checks_source', { id: c.id }).catch(String);
+    if (my !== openToken || dirty) return;
+  }
   editor.setReadOnly(readOnly);
   editor.value = c ? c.source : '';
   edTitle.textContent = c ? c.name : 'No check selected';
@@ -231,7 +278,7 @@ function openCheck(file) {
   delBtn.disabled = readOnly || !c;
   dirty = false;
   if (readOnly) {
-    setStatus('info', c.origin === 'native' ? 'Built-in check (read-only)' : 'Provided by an extension (read-only)');
+    setStatus('info', c.origin === 'native' ? 'Built-in check (read-only)' : c.origin === 'pack' ? 'Built-in check (read-only). Copy it to change it: your copy then replaces it.' : 'Provided by an extension (read-only)');
   } else {
     validate();
   }
@@ -260,6 +307,7 @@ async function saveCheck() {
     const info = await invoke('checks_save', { source: editor.value, previousFile: selected && !selected.includes('#') ? selected : null });
     dirty = false;
     selected = info.file;
+    openGroups[info.kind] = true;
     toast(`Saved ${info.name}`, 'ok', 1600);
     await loadChecks();
   } catch (e) {
@@ -322,12 +370,13 @@ function reference() {
         h('tr', {}, h('th', { colspan: 2 }, 'Fields (where:)')),
         row('response.body', 'decoded body'), row('response.headers', 'all headers'), row('response.header.<name>', 'one header (every value)'),
         row('response.status', 'status code'), row('response.time', 'ms until complete'), row('response.length', 'decoded body size'),
-        row('request.url / path / query', 'the request line'), row('request.body', 'request body'), row('request.header.<name>', 'request header')),
+        row('request.url / path / query', 'the request line'), row('request.body', 'request body'), row('request.header.<name>', 'request header'), row('request.params', 'every parameter, decoded: name=value lines')),
       h('table', {},
         h('tr', {}, h('th', { colspan: 2 }, 'Operators (one per matcher)')),
         row('contains / not_contains', 'text, case-insensitive unless case_sensitive: true'), row('regex / not_regex', 'Rust regex; group 1 → {{match}}'),
         row('equals / not_equals', 'whole value'), row('greater_than / less_than', 'numbers'), row('exists', 'true / false'),
         row('absent_in_baseline: true', 'only if the original response did not match'),
+        row('valid: iban', 'after a regex: the match must pass a checksum or test'), row('once: match', 'top level: one issue per value found (otherwise one per host, with every address)'),
         h('tr', {}, h('th', { colspan: 2 }, 'Variables')),
         row('{{payload}} {{random}}', 'current payload · random token per check'), row('{{param}} {{original}}', 'insertion point · its original value'), row('{{host}} {{match}}', 'origin · text that matched'))));
 }
@@ -339,11 +388,13 @@ function sevRank(s) {
 
 function renderIssues() {
   const q = issueQuery.toLowerCase();
-  const rows = issues.filter((i) => (!sevFilter.size || sevFilter.has(i.severity)) && (!q || `${i.name} ${i.url} ${i.param || ''} ${i.detail}`.toLowerCase().includes(q)));
+  const rows = issues.filter((i) => (!sevFilter.size || sevFilter.has(i.severity)) && (!q || addressHits.has(i.id) || `${i.name} ${i.url} ${i.param || ''} ${i.detail}`.toLowerCase().includes(q)));
   table.setData(rows);
   const counts = Object.fromEntries(SEVERITIES.map((s) => [s, issues.filter((i) => i.severity === s).length]));
   sevChips.forEach((b) => (b.querySelector('.n').textContent = counts[b.dataset.sev]));
-  issueCount.textContent = rows.length === issues.length ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : `${rows.length} of ${issues.length}`;
+  const places = rows.reduce((n, i) => n + i.addresses, 0);
+  issueCount.textContent = (rows.length === issues.length ? `${issues.length.toLocaleString()} issue${issues.length === 1 ? '' : 's'}` : `${rows.length.toLocaleString()} of ${issues.length.toLocaleString()}`)
+    + (places > rows.length ? ` · ${places.toLocaleString()} addresses` : '');
   const top = issues.filter((i) => i.severity === 'critical' || i.severity === 'high').length;
   issuesBadge.hidden = !issues.length;
   issuesBadge.textContent = issues.length;
@@ -355,17 +406,38 @@ let issueToken = 0;
 /** Ctrl+E recently viewed: an issue. */
 const recentIssue = (i) => ({ key: 'issue:' + i.id, k: 'issue', s: { label: i.name, sub: i.url || '', badge: sevBadge(i.severity) }, x: { id: i.id } });
 
-async function showIssue(row) {
+const addressCount = (i) => i.addresses.toLocaleString() + (i.more ? '+' : '');
+/** The address without its origin: all addresses of an issue are on one host. */
+const pathOf = (i, url) => { const o = /^[a-z]+:\/\/[^/?#]+/i.exec(i.url)?.[0] || ''; return url.startsWith(o) ? url.slice(o.length) || '/' : url; };
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const fetchPlaces = async (row) => (await invoke('issue_places', { id: row.id })).sort((a, b) => collator.compare(a.url, b.url));
+
+let shown = null; // { row, place, list } — what the detail panel shows
+
+/** Opens an issue at its first address, or at the one with the id `at`. */
+async function showIssue(row, at = null) {
   noteView('checks', recentIssue(row));
   const my = ++issueToken;
-  const v = await invoke('issue_get', { id: row.id });
+  const [v, places] = await Promise.all([invoke('issue_get', { id: at ?? row.id }), row.addresses > 1 ? fetchPlaces(row) : []]);
   if (my !== issueToken || !v) return;
   const i = v.issue;
-  detailEl.textContent = '';
-  // DOM append() would print a null argument as the text "null": drop the empty parts
-  detailEl.append(...[
+  shown = { row, place: i.id, list: places.length ? addressList(row, places) : null };
+  shown.body = h('div', {});
+  detailEl.replaceChildren(
     h('div', { class: 'iss-head' }, h('span', { class: `sev sev-${i.severity}` }, SEV_LABEL[i.severity]), h('span', { class: 'iss-name' }, i.name), h('div', { class: 'spacer' }),
-      h('button', { class: 'btn sm', title: 'Have the AI write a YAML check from this finding so future scans catch it', onclick: () => draftCheck({ issueId: i.id, title: i.name }) }, iconEl('spark'), 'Turn into check')),
+      h('button', { class: 'btn sm', title: 'Have the AI write a YAML check from this finding so future scans catch it', onclick: () => draftCheck({ issueId: shown.place, title: i.name }) }, iconEl('spark'), 'Turn into check')),
+    ...(shown.list ? [shown.list.el] : []), shown.body);
+  showPlace(v);
+}
+
+/** The part of the panel, and the two messages, that belong to one address. */
+function showPlace(v) {
+  const i = v.issue;
+  shown.place = i.id;
+  shown.list?.mark(i.id);
+  // DOM append() would print a null argument as the text "null": drop the empty parts
+  shown.body.replaceChildren(...[
     h('div', { class: 'iss-meta' }, `${i.confidence} confidence · ${i.source} · ${new Date(i.time).toLocaleTimeString()}`),
     h('div', { class: 'iss-url mono' }, i.url),
     i.param ? h('div', { class: 'iss-kv' }, h('b', {}, 'Insertion point '), h('span', { class: 'mono' }, i.param)) : null,
@@ -375,9 +447,102 @@ async function showIssue(row) {
     i.remediation ? h('div', { class: 'iss-sec' }, h('div', { class: 'iss-label' }, 'Remediation'), h('p', {}, i.remediation)) : null,
     evidenceBlock({ issueId: i.id, title: i.name, highlight: highlightFor(i.payload) }),
   ].filter(Boolean));
-  reqPane.setMessage(v.request, { title: 'Request', meta: fmtBytes(v.request.size) });
+  if (v.request.size) reqPane.setMessage(v.request, { title: 'Request', meta: fmtBytes(v.request.size) });
+  else reqPane.setEmpty('This request is no longer in History');
   if (v.response) respPane.setMessage(v.response, { title: 'Response', meta: fmtBytes(v.response.size), url: i.url });
-  else respPane.setEmpty('No response');
+  else respPane.setEmpty(v.request.size ? 'No response' : 'This response is no longer in History');
+}
+
+async function openPlace(id) {
+  const my = ++issueToken;
+  const v = await invoke('issue_get', { id });
+  if (my === issueToken && v && shown) showPlace(v);
+}
+
+/** "80 addresses": click or arrow keys show the exchange of one of them. */
+function addressList(row, places) {
+  let all = places;
+  let view = places;
+  let cur = null;
+  const label = h('div', { class: 'iss-label' });
+  const box = h('div', { class: 'iss-addr-list', tabindex: '0', role: 'listbox', 'aria-label': 'Addresses of this issue' });
+  const filter = h('input', { class: 'input sm', placeholder: 'Filter addresses', spellcheck: 'false' });
+  const mark = (id) => {
+    cur = id;
+    for (const el of box.children) el.classList.toggle('sel', +el.dataset.id === id);
+  };
+  const render = () => {
+    const q = filter.value.trim().toLowerCase();
+    view = q ? all.filter((p) => `${p.url} ${p.param || ''} ${p.note}`.toLowerCase().includes(q)) : all;
+    label.textContent = `${q ? `${view.length.toLocaleString()} of ` : ''}${addressCount(row)} addresses`;
+    label.title = row.more ? `Seen at more addresses than these: Belchy lists the first ${all.length.toLocaleString()}.` : '';
+    filter.hidden = all.length < 8 && !q;
+    const top = box.scrollTop;
+    box.replaceChildren(...(view.length ? view.map((p) => h('div', { class: 'iss-addr', role: 'option', 'data-id': p.id, title: p.url + (p.note ? '\n' + p.note : '') },
+      h('span', { class: 'iss-addr-p mono' }, pathOf(row, p.url)),
+      p.param || p.note ? h('span', { class: 'iss-addr-n' }, p.param || p.note) : null)) : [es.note(es.noMatch(''), 'sm')]));
+    box.scrollTop = top;
+    mark(cur);
+  };
+  filter.addEventListener('input', debounce(render, 120));
+  const at = (e) => { const el = e.target.closest('.iss-addr'); return el && all.find((p) => p.id === +el.dataset.id); };
+  box.addEventListener('click', (e) => { const p = at(e); if (p) openPlace(p.id); });
+  box.addEventListener('contextmenu', (e) => { const p = at(e); if (p) { e.preventDefault(); openPlace(p.id); placeMenu(row, p, e); } });
+  box.addEventListener('keydown', (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step || !view.length) return;
+    e.preventDefault();
+    const n = Math.max(0, Math.min(view.length - 1, view.findIndex((p) => p.id === cur) + step));
+    mark(view[n].id);
+    box.children[n].scrollIntoView({ block: 'nearest' });
+    openPlace(view[n].id);
+  });
+  render();
+  return {
+    el: h('div', { class: 'iss-sec' }, h('div', { class: 'iss-addr-head' }, label, h('div', { class: 'spacer' }), filter,
+      h('button', { class: 'btn ghost sm', title: 'Copy these addresses, one per line', onclick: () => copyText(view.map((p) => p.url).join('\n')) }, iconEl('copy'), 'Copy')), box),
+    mark: (id) => { mark(id); box.querySelector('.sel')?.scrollIntoView({ block: 'nearest' }); },
+    set: (list) => { all = list; render(); },
+  };
+}
+
+function placeMenu(row, p, e) {
+  contextMenu(e.clientX, e.clientY, [
+    { header: pathOf(row, p.url) },
+    { label: 'Send to Repeater', action: async () => { const v = await invoke('issue_get', { id: p.id }); v && sendRequestToRepeater(v.issue.target, v.request.raw, row.name); } },
+    { label: 'Send to Fuzzer', action: async () => { const v = await invoke('issue_get', { id: p.id }); v && sendRequestToFuzzer(v.issue.target, v.request.raw); } },
+    p.entry_id != null && { label: 'Show in History', action: () => { emit('navigate', 'history'); emit('history:reveal', p.entry_id); } },
+    { label: 'Copy URL', action: () => copyText(p.url) },
+    { sep: true },
+    { label: 'Remove this address', danger: true, action: async () => { await invoke('issue_places_delete', { ids: [p.id] }); await reloadIssues(); const r = issues.find((x) => x.id === row.id); if (r) showIssue(r); } },
+  ]);
+}
+
+/** New addresses were found for issues that are already listed. */
+function growIssues(list) {
+  for (const g of list) {
+    const i = issues.find((x) => x.id === g.id);
+    if (i) Object.assign(i, { addresses: g.addresses, more: g.more });
+  }
+  renderIssues();
+  if (shown && table.selectedId === shown.row.id && list.some((g) => g.id === shown.row.id)) refreshPlaces();
+}
+const refreshPlaces = debounce(async () => {
+  const s = shown;
+  const row = issues.find((x) => x.id === s?.row.id);
+  if (!row) return;
+  if (!s.list) return row.addresses > 1 && showIssue(row, s.place); // the second address: the list appears
+  const places = await fetchPlaces(row);
+  if (shown !== s) return;
+  Object.assign(s.row, { addresses: row.addresses, more: row.more });
+  s.list.set(places);
+}, 250);
+
+async function deleteIssue(row) {
+  await invoke('issues_delete', { ids: [row.id] });
+  issues = issues.filter((x) => x.id !== row.id);
+  if (row.source === 'passive') toast('Deleted. It is not reported again for this host until you clear the list.', 'info', 3000);
+  renderIssues();
 }
 
 function issueMenu(row, e) {
@@ -385,11 +550,11 @@ function issueMenu(row, e) {
     { header: row.name },
     { label: 'Send to Repeater', action: async () => { const v = await invoke('issue_get', { id: row.id }); v && sendRequestToRepeater(v.issue.target, v.request.raw, row.name); } },
     { label: 'Send to Fuzzer', action: async () => { const v = await invoke('issue_get', { id: row.id }); v && sendRequestToFuzzer(v.issue.target, v.request.raw); } },
-    { label: 'Copy URL', action: () => copyText(row.url) },
+    row.addresses > 1 ? { label: `Copy all ${addressCount(row)} URLs`, action: async () => copyText((await fetchPlaces(row)).map((p) => p.url).join('\n')) } : { label: 'Copy URL', action: () => copyText(row.url) },
     { label: 'Turn into check (AI)…', action: () => draftCheck({ issueId: row.id, title: row.name }) },
     { label: 'Evidence snapshot…', action: async () => { if (await openSnapshotDialog({ issueId: row.id, title: row.name, highlight: highlightFor(row.payload) }) && table.selected()?.id === row.id) showIssue(row); } },
     { sep: true },
-    { label: 'Delete issue', danger: true, action: async () => { await invoke('issues_delete', { ids: [row.id] }); issues = issues.filter((x) => x.id !== row.id); renderIssues(); } },
+    { label: 'Delete issue', danger: true, action: () => deleteIssue(row) },
   ]);
 }
 
@@ -399,24 +564,34 @@ function mdImage(s) {
   return `![${s.mode === 'page' ? 'Rendered response' : 'Request / response'}](${url})`;
 }
 
-async function exportMarkdown() {
-  if (!issues.length) return toast('No issues to export', 'info');
+/** The issue list as Markdown (exported for the tests). */
+export async function issuesMarkdown() {
   let snaps = [];
   try { snaps = await invoke('snapshot_list', { issueId: null }); } catch { /* none */ }
   const sorted = [...issues].sort((a, b) => sevRank(b.severity) - sevRank(a.severity));
-  const md = ['# Belchy issues', '', `${issues.length} issue(s), exported ${new Date().toLocaleString()}`, ''];
+  const total = issues.reduce((n, i) => n + i.addresses, 0);
+  const md = ['# Belchy issues', '', `${issues.length} issue(s)${total > issues.length ? ` at ${total} addresses` : ''}, exported ${new Date().toLocaleString()}`, ''];
   for (const i of sorted) {
-    md.push(`## [${SEV_LABEL[i.severity]}] ${i.name}`, '', `- **URL:** ${i.url}`, `- **Confidence:** ${i.confidence}`, `- **Found by:** ${i.source}`);
-    if (i.param) md.push(`- **Insertion point:** \`${i.param}\``);
+    const places = i.addresses > 1 ? await fetchPlaces(i) : [];
+    md.push(`## [${SEV_LABEL[i.severity]}] ${i.name}`, '');
+    if (places.length) md.push(`- **Addresses (${addressCount(i)}):**`, ...places.map((p) => `  - ${p.url}${p.param ? ` (\`${p.param}\`)` : ''}`));
+    else md.push(`- **URL:** ${i.url}`);
+    md.push(`- **Confidence:** ${i.confidence}`, `- **Found by:** ${i.source}`);
+    if (i.param && !places.length) md.push(`- **Insertion point:** \`${i.param}\``);
     if (i.payload) md.push(`- **Payload:** \`${i.payload}\``);
     md.push('');
     if (i.detail) md.push(i.detail, '');
     if (i.description) md.push(`**Issue.** ${i.description}`, '');
     if (i.remediation) md.push(`**Remediation.** ${i.remediation}`, '');
-    const ev = snaps.filter((s) => s.issue_id === i.id).reverse();
+    const ev = snaps.filter((s) => s.issue_id === i.id || places.some((p) => p.id === s.issue_id)).reverse();
     if (ev.length) md.push('**Evidence.**', '', ...ev.map(mdImage), '');
   }
-  saveText('belchy-issues.md', md.join('\n'));
+  return md.join('\n');
+}
+
+async function exportMarkdown() {
+  if (!issues.length) return toast('No issues to export', 'info');
+  saveText('belchy-issues.md', await issuesMarkdown());
 }
 
 function renderScans() {
@@ -436,8 +611,8 @@ function renderScans() {
   scanBar.style.width = (last.finished ? 100 : last.total ? (last.done / last.total) * 100 : 0) + '%';
   scanBar.parentElement.classList.toggle('done', last.finished);
   const t = running.length
-    ? `Scanning · ${last.done.toLocaleString()} / ~${last.total.toLocaleString()} requests · ${last.issues} new issue${last.issues === 1 ? '' : 's'} · ${last.label}`
-    : `Scan ${last.label === 'Stopped' ? 'stopped' : 'finished'} · ${last.done.toLocaleString()} requests · ${last.issues} new issue${last.issues === 1 ? '' : 's'}`;
+    ? `Scanning · ${last.done.toLocaleString()} / ~${last.total.toLocaleString()} requests · ${last.issues} new finding${last.issues === 1 ? '' : 's'} · ${last.label}`
+    : `Scan ${last.label === 'Stopped' ? 'stopped' : 'finished'} · ${last.done.toLocaleString()} requests · ${last.issues} new finding${last.issues === 1 ? '' : 's'}`;
   scanText.textContent = t;
   logScanText.textContent = t;
 }
@@ -515,7 +690,9 @@ export function init(root) {
   saveBtn = h('button', { class: 'btn primary sm', title: 'Save (Ctrl+S)', onclick: saveCheck }, iconEl('check'), 'Save');
   delBtn = h('button', { class: 'btn ghost sm icon', title: 'Delete check', html: icon('trash'), onclick: deleteCheck });
   const dupBtn = h('button', { class: 'btn ghost sm icon', title: 'Duplicate as a new check', html: icon('copy'), onclick: () => {
-    const src = editor.value.replace(/^id:\s*(.+)$/m, (_, id) => `id: ${id.trim()}-copy`).replace(/^name:\s*(.+)$/m, (_, n) => `name: ${n.trim()} (copy)`);
+    // the copy of a built-in pack check keeps its id, so it takes the place of the original
+    const pack = checks.find((x) => x.file === selected)?.origin === 'pack';
+    const src = pack ? editor.value : editor.value.replace(/^id:\s*(.+)$/m, (_, id) => `id: ${id.trim()}-copy`).replace(/^name:\s*(.+)$/m, (_, n) => `name: ${n.trim()} (copy)`);
     selected = null; renderList(); editor.setReadOnly(false); editor.value = src; dirty = true; saveBtn.disabled = false; delBtn.disabled = true; edTitle.textContent = 'New check'; validate();
   } });
   const edCard = h('div', { class: 'pane' },
@@ -536,11 +713,19 @@ export function init(root) {
     return b;
   });
   const q = h('input', { class: 'input sm', placeholder: 'Search issues', spellcheck: 'false', style: { width: '220px' } });
-  q.addEventListener('input', debounce(() => { issueQuery = q.value.trim(); renderIssues(); }, 200));
+  q.addEventListener('input', debounce(async () => {
+    const text = q.value.trim();
+    const hits = text ? await invoke('issues_search', { q: text }).catch(() => []) : [];
+    if (text !== q.value.trim()) return; // typed on: the next search is on its way
+    issueQuery = text;
+    addressHits = new Set(hits);
+    renderIssues();
+  }, 200));
   table = new VTable({
     columns: [
       { key: 'severity', label: 'Severity', width: 90, html: (r) => `<span class="sev sev-${r.severity}">${SEV_LABEL[r.severity]}</span>`, sortGet: (r) => sevRank(r.severity) },
       { key: 'name', label: 'Issue', width: 260 },
+      { key: 'addresses', label: 'Addresses', width: 104, align: 'right', html: (r) => (r.addresses > 1 ? `<b>${addressCount(r)}</b>` : '<span class="faint">1</span>'), sortGet: (r) => r.addresses },
       { key: 'url', label: 'URL', width: 360, title: (r) => r.url },
       { key: 'param', label: 'Insertion point', width: 150, get: (r) => r.param || '' },
       { key: 'confidence', label: 'Confidence', width: 96 },
@@ -550,7 +735,7 @@ export function init(root) {
     sort: { key: 'severity', dir: -1 },
     storeKey: 'issues',
     empty: () => (issues.length ? es.noMatch() : es.idle('No issues yet', 'Browse with passive checks on, or right-click a request › Run active checks. What they find is listed here.', 'shieldcheck')),
-    onSelect: showIssue,
+    onSelect: (r) => showIssue(r),
     onContext: issueMenu,
   });
   const issuesCard = h('div', { class: 'card' },
@@ -561,7 +746,7 @@ export function init(root) {
       h('button', { class: 'btn ghost sm', onclick: async () => { if (await confirmDialog('Clear all issues?', 'Issues found so far are removed.', { ok: 'Clear', danger: true })) { await invoke('issues_clear'); issues = []; renderIssues(); } } }, iconEl('trash'), 'Clear')),
     table.el);
   detailEl = h('div', { class: 'iss-detail' }, es.note('No issue to show yet'));
-  table.link((s) => { if (table.selectedId == null) detailEl.replaceChildren(es.note(s === 'idle' ? 'No issue to show yet' : 'Select an issue')); });
+  table.link((s) => { if (table.selectedId == null) { detailEl.replaceChildren(es.note(s === 'idle' ? 'No issue to show yet' : 'Select an issue')); shown = null; } });
   reqPane = createMessagePane({ title: 'Request', waiting: 'No request yet', empty: 'Select an issue', storeKey: 'iss-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (table.selected() || {}).target }) });
   respPane = createMessagePane({ title: 'Response', empty: 'Select an issue', storeKey: 'iss-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => (table.selected() || {}).target }) });
   table.link(reqPane, respPane);
@@ -597,7 +782,7 @@ export function init(root) {
     onSelect: showLogRow,
     onContext: (r, e) => contextMenu(e.clientX, e.clientY, [
       { header: `${r.check}${r.param ? ' · ' + r.param : ''}` },
-      r.issue != null && { label: `Open issue #${r.issue}`, action: () => { setMode('issues'); const row = issues.find((i) => i.id === r.issue); if (row) { table.select(row.id, false); showIssue(row); } } },
+      r.issue != null && { label: `Open issue #${r.issue}`, action: () => emit('checks:open-issue', r.issue) },
       { label: 'Send to Repeater', action: async () => { const v = await invoke('checks_log_item', { id: r.id }); if (v) sendRequestToRepeater(r.target, v.request.raw, r.check); } },
       { label: 'Copy URL', action: () => copyText(r.url) },
     ]),
@@ -638,12 +823,13 @@ export function init(root) {
     for (const i of list) issues.push({ ...i });
     renderIssues();
   });
+  listen('issues:grown', growIssues);
   listen('checks:progress', (p) => {
     scans.set(p.id, p);
     renderScans();
     if (p.finished) {
       reloadIssues();
-      toast(`Active scan finished: ${p.issues} new issue${p.issues === 1 ? '' : 's'}`, p.issues ? 'warn' : 'ok', 4000, p.issues ? { label: 'Show', onClick: () => { emit('navigate', 'checks'); setMode('issues'); } } : null);
+      toast(`Active scan finished: ${p.issues} new finding${p.issues === 1 ? '' : 's'}`, p.issues ? 'warn' : 'ok', 4000, p.issues ? { label: 'Show', onClick: () => { emit('navigate', 'checks'); setMode('issues'); } } : null);
     }
   });
   on('checks-changed', () => loadChecks());
@@ -663,12 +849,15 @@ export function init(root) {
   // another page (IDOR watch, Autopilot) opens one of its issues
   on('checks:open-issue', async (id) => {
     setMode('issues');
-    if (!issues.some((i) => i.id === id)) issues = (await invoke('issues_list').catch(() => issues)).map((i) => ({ ...i }));
+    // the id may be that of one address: open its issue there
+    const v = await invoke('issue_get', { id }).catch(() => null);
+    const find = () => v && issues.find((i) => i.id === v.row);
+    if (!find()) issues = (await invoke('issues_list').catch(() => issues)).map((i) => ({ ...i }));
     renderIssues();
-    const row = issues.find((i) => i.id === id);
+    const row = find();
     if (!row) return toast('That issue was deleted', 'info');
-    table.select(id, false);
-    showIssue(row);
+    table.select(row.id, false);
+    showIssue(row, id);
   });
   // an AI-drafted check ("Turn into check") opens here unsaved, for review
   on('checks:draft', async (d) => {

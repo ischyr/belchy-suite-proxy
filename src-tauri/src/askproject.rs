@@ -740,7 +740,7 @@ pub fn collect(eng: &Engine, ctx: &AskContext) -> Src {
             param: i.param.clone().unwrap_or_default(),
             time: i.time,
             entry: i.entry_id,
-            detail: clip(&i.detail, 160),
+            detail: if i.addresses > 1 { format!("Seen at {} addresses. {}", i.addresses, clip(&i.detail, 130)) } else { clip(&i.detail, 160) },
         })
         .collect();
     let runs = eng

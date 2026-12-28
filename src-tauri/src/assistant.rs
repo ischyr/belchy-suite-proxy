@@ -1459,7 +1459,7 @@ fn t_issues(eng: &Engine) -> Value {
     let items: Vec<Value> = list
         .iter()
         .take(150)
-        .map(|i| json!({ "name": i.name, "severity": i.severity, "confidence": i.confidence, "url": i.url, "param": i.param, "source": i.source }))
+        .map(|i| json!({ "name": i.name, "severity": i.severity, "confidence": i.confidence, "url": i.url, "param": i.param, "source": i.source, "addresses": i.addresses }))
         .collect();
     json!({ "total": total, "issues": items })
 }

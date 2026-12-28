@@ -6,9 +6,12 @@ import { hydrateIcons, icon } from './icons.js';
 import { initTheme, toggleTheme, onThemeChange, effectiveTheme } from './theme.js';
 import { openCaModal } from './ca.js';
 import { setIntercept, sendRequestToRepeater, sendRequestToIntruder, sendTextToComparer, sendToDecoder, sendRequestToMacros, sendRequestToFuzzer, saveSettings } from './actions.js';
-import { chooseProject } from './project.js';
+import { initTour, startTour } from './tour.js';
+import { chooseProject, colorOf, editProject } from './project.js';
 import { loadProjectStore, flushProjectStore, pstoreStartup } from './pstore.js';
 import { initCloseGuard } from './closeguard.js';
+import { initPrivacy, setPrivacy, privacyOn } from './privacy.js';
+import { vaultAccounts } from './vault.js';
 import { initTitlebar, setTitlebarTitle } from './titlebar.js';
 
 import * as sitemap from './views/sitemap.js';
@@ -31,6 +34,7 @@ import * as wordlists from './views/wordlists.js';
 import * as bypasser from './views/bypasser.js';
 import * as jsrecon from './views/jsrecon.js';
 import * as cves from './views/cves.js';
+import * as untouched from './views/untouched.js';
 import * as oauth from './views/oauth.js';
 import * as cors from './views/cors.js';
 import * as assistant from './views/assistant.js';
@@ -78,11 +82,12 @@ import { initExplainKey, explainFocused } from './explainblock.js';
 import { explainBlock, reopenExplain, explainCount } from './explain.js';
 import { openPayloadHelp } from './payloadhelp.js';
 import { initJobs, toggleJobs, stopAll as stopAllJobs, summary as jobSummary } from './jobs.js';
+import { initPanes, openPage, openBeside, isOpen, paneActions, closePane } from './panes.js';
 import { initSidebar, onPage, flashTarget, sidebarActions, customize as customizeSidebar } from './sidebar.js';
 
 // order = tool dock order (first ten also map to Alt+1 … Alt+9, Alt+0)
 // jwt/organizer are appended last so they don't shift the Alt+N shortcuts (keyed on insertion order)
-const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros, checks, authz, decoder, comparer, extensions, scope, settings, jwt, organizer, dashboard, wordlists, bypasser, jsrecon, oauth, cors, assistant, params, ratelimit, checklist, nuclei, accounts, soap, xxe, upload, headers, authmatrix, apispec, coverage, help, idor, autopilot, aiscan, scanning, guide, files, graph, tokenjar, smuggle, cache, minimize, ask, cves };
+const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros, checks, authz, decoder, comparer, extensions, scope, settings, jwt, organizer, dashboard, wordlists, bypasser, jsrecon, oauth, cors, assistant, params, ratelimit, checklist, nuclei, accounts, soap, xxe, upload, headers, authmatrix, apispec, coverage, help, idor, autopilot, aiscan, scanning, guide, files, graph, tokenjar, smuggle, cache, minimize, ask, cves, untouched };
 // tools that only some editions include (license.rs › Feature)
 const VIEW_FEATURE = { nuclei: 'nuclei', assistant: 'assistant', authmatrix: 'auth_matrix', idor: 'auth_matrix', autopilot: 'assistant', aiscan: 'assistant', ask: 'assistant', cves: 'assistant' };
 const locked = new Set();
@@ -96,7 +101,7 @@ const TITLES = {
   intruder: ['Intruder', 'Automated payload attacks with grep and filters'],
   fuzzer: ['Fuzzer', 'Fuzz a request with payloads for a chosen vulnerability class'],
   macros: ['Macros', 'Request flows with repeats, cookies and extracted values'],
-  checks: ['Checks & Issues', 'Custom YAML security tests and what they found'],
+  checks: ['Checks & Issues', 'Built-in and custom security tests, and what they found'],
   authz: ['Access Control', 'Replay traffic as other users to find broken access control'],
   decoder: ['Decoder', 'Encode, decode and hash data in chained steps'],
   comparer: ['Comparer', 'Line-by-line diff of two requests or responses'],
@@ -133,26 +138,25 @@ const TITLES = {
   aiscan: ['AI scan', 'The model looks at each in-scope request, picks what to check (OWASP Top 10) and checks it with Autopilot runs'],
   authmatrix: ['Auth matrix', 'Replay the in-scope history as every test account (and anonymously) and see who reaches what'],
   accounts: ['Test accounts', 'Encrypted test identities with a built-in 2FA authenticator: use them in any request as {{vault:…}} / {{totp:…}}'],
+  untouched: ['Never touched', 'Links, buttons and forms on the pages you visited that were never opened or sent'],
   cves: ['Known CVEs', 'Versions seen in traffic, matched against an offline CVE list and reviewed by AI'],
   nuclei: ['Nuclei templates', 'Run community or custom Nuclei HTTP templates natively against your targets'],
   params: ['Parameters', 'Every input seen in your traffic, with types, values, endpoints and what makes it interesting'],
   assistant: ['Assistant', 'AI copilot: ask about your traffic, or let it enumerate a target while you watch'],
 };
 setTitles(TITLES);
-let active = null;
+let active = null; // the page with the focus (two can be open, see panes.js)
 
-function show(name) {
-  if (!VIEWS[name]) name = 'history';
+const show = (name) => openPage(VIEWS[name] ? name : 'history');
+
+/** The page `name` got the focus. */
+function onFocus(name) {
   if (active === name) return;
-  if (active && !locked.has(active)) VIEWS[active].hide?.();
   active = name;
-  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-  document.querySelectorAll('.nav-item[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   document.getElementById('view-title').textContent = TITLES[name][0];
   document.getElementById('view-sub').textContent = TITLES[name][1];
   save('view', name);
   onPage(name);
-  if (!locked.has(name)) VIEWS[name].show?.();
   noteView(name); // Ctrl+E: coming back to a page counts as looking at what it shows
   // the help pane follows you to the new page
   if (helpPaneOpen() && name !== 'help') openHelpPane(name);
@@ -217,10 +221,13 @@ function renderProjectChip() {
   const chip = document.getElementById('project-chip');
   document.getElementById('project-name').textContent = p.name || '—';
   const port = state.settings?.listen_port;
+  // the client's colour tells windows and engagements apart
+  document.body.classList.toggle('has-client', p.kind === 'mongo');
+  document.body.style.setProperty('--client', p.kind === 'mongo' ? colorOf(p) : 'transparent');
   // the port tells several project windows apart
   setTitlebarTitle(p.name ? `Belchy — ${p.name}${port ? ` · :${port}` : ''}` : 'Belchy');
   chip.classList.toggle('temp', p.kind === 'temp');
-  chip.title = p.kind === 'mongo' ? `MongoDB database ${p.db} on ${p.uri}\nClick: switch project, open another project window` : 'Temporary project (not saved)\nClick: create or open a project, open another project window';
+  chip.title = p.kind === 'mongo' ? `${p.client ? `Client: ${p.client}\n` : ''}MongoDB database ${p.db} on ${p.uri}\nClick: switch project, open another project window` : 'Temporary project (not saved)\nClick: create or open a project, open another project window';
   document.getElementById('sb-project').textContent = p.kind === 'mongo' ? `MongoDB · ${p.db}` : p.kind === 'temp' ? 'Temporary project · not saved' : '';
 }
 
@@ -277,12 +284,15 @@ function paletteActions() {
     { id: 'act:ai-privacy', label: 'AI privacy settings', ic: 'lock', keywords: 'preview local model never send ai data protection', action: () => emit('ai-privacy:open') },
     { id: 'act:ca', label: 'CA certificate…', ic: 'cert', keywords: 'install trust export certificate', action: openCaModal },
     { id: 'act:theme', label: dark ? 'Switch to light theme' : 'Switch to dark theme', ic: dark ? 'sun' : 'moon', keywords: 'toggle theme dark light mode appearance', action: toggleTheme },
+    { id: 'act:privacy', label: privacyOn() ? 'Turn the privacy screen off' : 'Privacy screen: blur cookies, tokens, names and addresses', hint: 'F8', ic: privacyOn() ? 'eye' : 'eyeoff', keywords: 'screen sharing screenshot demo hide redact blur mask client presentation record', action: () => setPrivacy() },
     { id: 'act:floatbar', label: floatBarOpen() ? 'Close the floating intercept bar' : 'Floating intercept bar', ic: 'intercept', keywords: 'float always on top mini bar overlay full screen browser forward drop held', action: () => setFloatBar() },
     { id: 'act:recent', label: 'Recently viewed…', hint: 'Ctrl+E', ic: 'history', keywords: 'recent jump list back last opened requests issues repeater tabs endpoints mru', action: () => setTimeout(openRecent, 0) },
     { id: 'act:jobs', label: 'Running jobs', hint: 'Alt+J', ic: 'activity', keywords: 'tasks attacks scans progress pause stop queue running', action: () => setTimeout(toggleJobs, 0) },
     ...(jobSummary().active ? [{ id: 'act:jobs-stop', label: 'Stop all jobs', ic: 'stop', danger: true, keywords: 'cancel abort attacks scans tasks everything', action: stopAllJobs }] : []),
+    ...paneActions(),
     ...sidebarActions(),
     { id: 'act:help', label: 'Help for this page', hint: 'F1', ic: 'help', keywords: 'docs manual', action: () => toggleHelpPane(active || 'history') },
+    { id: 'act:tour', label: 'Guided first run', ic: 'flag', keywords: 'tour tutorial onboarding start learn intercept certificate introduction beginner', action: () => setTimeout(startTour, 0) },
     { id: 'act:switch-project', label: 'Switch project…', ic: 'database', keywords: 'open project mongo temporary', action: switchProject },
     { id: 'act:new-window', label: 'New project window', hint: 'Ctrl+Shift+N', ic: 'plus', keywords: 'window instance', action: newProjectWindow },
     { id: 'act:clear-history', label: 'Clear history…', ic: 'trash', danger: true, keywords: 'delete wipe requests', action: async () => { if (await confirmDialog('Clear HTTP history?', 'All captured requests and responses move to the trash — restore them with Ctrl+Z or from Trash.', { ok: 'Clear', danger: true })) invoke('history_clear'); } },
@@ -298,6 +308,7 @@ async function projectMenu(ev) {
   contextMenu(r.left, r.bottom + 4, [
     { header: `${p.name || 'No project'} · listening on :${w.port}` },
     { label: 'Switch project…', action: switchProject },
+    ...(p.kind === 'mongo' ? [{ label: 'Name, client and colour…', action: () => editProject(p, p.uri) }] : []),
     { label: 'New project window', hint: 'Ctrl+Shift+N', action: newProjectWindow },
     ...(w.others.length ? [
       { sep: true },
@@ -353,17 +364,29 @@ async function renderLicenseBanner() {
 }
 
 async function init() {
+  // a computer Belchy never ran on: offer the guide (read before anything is stored)
+  const firstRun = store('view', null) === null && store('tour', null) === null;
+  let guide = false;
   // Remove pre-project / temporary-project state so a temp project is always fresh on launch.
   try {
     ['intruder', 'fuzzer', 'rep.tabs', 'rep.active'].forEach((k) => localStorage.removeItem(k));
   } catch {
     /* ignore */
   }
+  // first of all: with the privacy screen on, nothing appears unblurred
+  initPrivacy(() => {
+    const p = state.project || {};
+    return {
+      rows: state.rows,
+      hosts: [...(state.settings?.scope || []), ...state.queue.map((q) => q.host)],
+      names: [p.kind === 'mongo' ? p.name : '', p.client, p.db, ...vaultAccounts().flatMap((a) => [a.label, a.username, a.email])],
+    };
+  });
   initTheme();
   installChromeGuards(); // no WebView context menu / DevTools
   initThemedSelects(); // every <select> gets the themed dropdown, including ones created later
   hydrateIcons();
-  initSidebar({ titles: TITLES, show });
+  initSidebar({ titles: TITLES, show, beside: openBeside });
   initTitlebar();
   renderThemeButton();
   onThemeChange(renderThemeButton);
@@ -390,7 +413,7 @@ async function init() {
     await loadState();
     // Like Burp: pick a project before the proxy starts capturing traffic.
     if (state.project.kind === 'none') {
-      await chooseProject({ cancellable: false });
+      guide = !!(await chooseProject({ cancellable: false, firstRun }))?.guide;
       await loadState();
     }
   } catch (e) {
@@ -459,6 +482,7 @@ async function init() {
   });
   await listen('intruder:progress', (p) => emit('intruder-progress', p));
   await initCaptcha();
+  await listen('project:label', (p) => { state.project = p; renderProjectChip(); });
   await listen('project:error', (msg) => toast(`Could not save to MongoDB:\n${msg}`, 'error', 9000));
   // settings changed by the backend (e.g. "Always" in the client-certificate prompt): adopt them,
   // otherwise the next save from this window would overwrite the change with a stale copy
@@ -495,7 +519,6 @@ async function init() {
   }
 
   // chrome
-  document.querySelectorAll('.nav-item[data-view]').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
   document.getElementById('intercept-toggle').addEventListener('click', () => setIntercept(!state.intercept));
   document.getElementById('sb-theme').addEventListener('click', toggleTheme);
   document.getElementById('sb-version').textContent = state.version ? `Belchy ${state.version}` : '';
@@ -550,7 +573,7 @@ async function init() {
   initExtensionRuntime(); // load enabled extensions into their workers
   initCustomActions(); // custom actions library + scripts for macro runs
   on('navigate', show);
-  on('settings', renderScopeChip);
+  on('settings', () => { renderScopeChip(); renderProjectChip(); }); // the port is in the title
   // "Send to …" never switches tools: flash the destination in the dock + toast with "Open"
   on('sent', ({ view, what }) => {
     const item = flashTarget(view);
@@ -560,7 +583,7 @@ async function init() {
       item.classList.add('flash');
       setTimeout(() => item.classList.remove('flash'), 1700);
     }
-    if (view === active) return;
+    if (isOpen(view)) return;
     const name = TITLES[view] ? TITLES[view][0] : view;
     toast(`Sent ${what} to ${name}`, 'ok', 2600, { label: 'Open', onClick: () => show(view) });
   });
@@ -591,7 +614,16 @@ async function init() {
   renderIntercept();
   renderScopeChip();
   renderRequestCount();
-  show(store('view', 'history'));
+  initPanes({
+    titles: TITLES,
+    iconOf: (v) => document.querySelector(`.nav-item[data-view="${v}"] [data-icon]`)?.dataset.icon || 'list',
+    enter: (v) => { if (!locked.has(v)) VIEWS[v].show?.(); },
+    leave: (v) => { if (!locked.has(v)) VIEWS[v].hide?.(); },
+    focus: onFocus,
+  }, store('view', 'history'));
+  initTour({ show, closePane });
+  on('tour:start', startTour);
+  if (guide) startTour();
 }
 
 init();

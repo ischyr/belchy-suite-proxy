@@ -5,7 +5,7 @@
 //! note. Per host: coverage = (tested + finding) / (all − not applicable). Exports to Markdown /
 //! CSV for the report. Marks and tool activity are saved with the project.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
@@ -321,18 +321,30 @@ pub fn build(eng: &Engine, in_scope_only: bool) -> Map {
 
     // findings → endpoints (by the issue's request when known, else every method on that path)
     let mut findings: HashMap<String, Vec<FindingRef>> = HashMap::new();
-    for i in eng.checks.issues() {
+    // endpoints with a finding of their own: a header the whole site lacks doesn't make each page one
+    let mut notable: HashSet<String> = HashSet::new();
+    let mut note = |key: String, fr: &FindingRef, own: bool| {
+        if own {
+            notable.insert(key.clone());
+        }
+        let list = findings.entry(key).or_default();
+        if !list.iter().any(|f| f.name == fr.name && f.severity == fr.severity) {
+            list.push(fr.clone());
+        }
+    };
+    for i in eng.checks.issues_flat() {
         let origin = i.target.origin();
         let path = i.url.strip_prefix(&origin).unwrap_or(&i.url).to_string();
         let path = if path.starts_with('/') { path } else { "/".to_string() };
         let method = i.entry_id.and_then(|id| eng.with_entry(id, |e| e.request_line().0));
         let fr = FindingRef { id: i.id, name: i.name.clone(), severity: format!("{:?}", i.severity).to_ascii_lowercase() };
+        let own = i.source != "passive" || i.severity >= crate::checks::Severity::Medium;
         match method {
-            Some(m) => findings.entry(endpoint_key(&m, &origin, &path)).or_default().push(fr),
+            Some(m) => note(endpoint_key(&m, &origin, &path), &fr, own),
             None => {
                 let tail = endpoint_key("GET", &origin, &path)[4..].to_string();
                 for k in acc.keys().filter(|k| k.split_once(' ').map_or(false, |(_, r)| r == tail)) {
-                    findings.entry(k.clone()).or_default().push(fr.clone());
+                    note(k.clone(), &fr, own);
                 }
             }
         }
@@ -346,7 +358,7 @@ pub fn build(eng: &Engine, in_scope_only: bool) -> Map {
             let t = touches.get(&key);
             let tags = js_tags.remove(&key).unwrap_or_default();
             let f = findings.remove(&key).unwrap_or_default();
-            let auto = if !f.is_empty() { "finding" } else if t.map_or(false, |t| t.count > 0) { "tested" } else { "untested" };
+            let auto = if notable.contains(&key) { "finding" } else if t.map_or(false, |t| t.count > 0) { "tested" } else { "untested" };
             let m = marks.get(&key).cloned().unwrap_or_default();
             let status = if m.status.is_empty() { auto.to_string() } else { m.status.clone() };
             Row {

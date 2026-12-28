@@ -14,9 +14,9 @@ const KEY = 'side';
 const GROUPS = [['top', ''], ['capture', 'Capture'], ['attack', 'Attack'], ['scan', 'Scan'], ['tools', 'Tools']];
 const BUILTIN = [
   { id: 'all', name: 'Everything' },
-  { id: 'web', name: 'Web app', pages: 'dashboard history sitemap params tokenjar intercept repeater upload intruder fuzzer bypasser checks authz idor cors headers cache cves checklist decoder jsrecon' },
+  { id: 'web', name: 'Web app', pages: 'dashboard history sitemap untouched params tokenjar intercept repeater upload intruder fuzzer bypasser checks authz idor cors headers cache cves checklist decoder jsrecon' },
   { id: 'api', name: 'API test', pages: 'dashboard history sitemap params intercept repeater soap intruder fuzzer macros jwt oauth checks authz authmatrix idor ratelimit nuclei decoder apispec' },
-  { id: 'recon', name: 'Recon', pages: 'dashboard history sitemap files graph params scanning checks headers cves nuclei jsrecon apispec wordlists organizer coverage' },
+  { id: 'recon', name: 'Recon', pages: 'dashboard history sitemap untouched files graph params scanning checks headers cves nuclei jsrecon apispec wordlists organizer coverage' },
   { id: 'access', name: 'Access control', pages: 'dashboard history params tokenjar intercept repeater macros accounts jwt oauth authz authmatrix idor coverage checklist decoder comparer organizer' },
 ].map((s) => ({ ...s, pages: s.pages && new Set(s.pages.split(' ')) }));
 
@@ -262,6 +262,8 @@ function itemMenu(v, x, y) {
   const l = layout(side.set);
   contextMenu(x, y, [
     { header: title(v) },
+    { label: 'Open beside the current page', hint: 'Ctrl+click', disabled: v === current, action: () => cfg.beside(v) },
+    { sep: true },
     { label: star ? 'Remove star' : 'Star — keep it on top in every set', action: () => toggleStar(v) },
     { label: 'Move up', action: () => step(v, -1) },
     { label: 'Move down', action: () => step(v, 1) },

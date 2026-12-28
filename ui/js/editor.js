@@ -1267,6 +1267,7 @@ export function createMessagePane({ title = '', empty = 'Nothing selected', wait
     // with nothing to show, keep the render view out of the way (the empty note covers the pane)
     body.classList.toggle('rendering', rendering && !!current);
     body.classList.toggle('jwt-mode', showJwt);
+    body.classList.toggle('hex-mode', mode === 'hex' && !!current);
     body.classList.toggle('warned', warnRaw);
     search.el.classList.toggle('search-off', rendering || warnRaw || showJwt);
     if (langWrap) langWrap.classList.toggle('lang-off', mode === 'hex' || rendering || showJwt);

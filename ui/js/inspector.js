@@ -347,7 +347,7 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
     const open = expanded === key;
     const name = displayName(item);
     const val = displayValue(item);
-    const row = h('div', { class: 'insp-row' + (open ? ' open' : '') });
+    const row = h('div', { class: 'insp-row' + (open ? ' open' : '') + (item.sec === 'attrs' ? ' attr' : '') });
     const line = h('button', { class: 'insp-line', title: `${name}: ${val}`, onclick: () => { expanded = open ? null : key; render(); } },
       h('span', { class: 'insp-name' }, name || '(empty)'),
       h('span', { class: 'insp-val' }, val.length > 300 ? val.slice(0, 300) + '…' : val),
@@ -526,6 +526,8 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
   const key = 'belchy.inspector.' + storeKey;
   let open = (() => { try { return localStorage.getItem(key) !== '0'; } catch { return true; } })();
   let animTimer = null;
+  let narrow = null; // while it is a drawer: closes the other one
+  let wideOpen = open;
   const api = {
     el,
     refresh: render,
@@ -534,7 +536,8 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
       v = !!v;
       if (v === open) return;
       open = v;
-      try { localStorage.setItem(key, open ? '1' : '0'); } catch { /* ignore */ }
+      if (!narrow) try { localStorage.setItem(key, open ? '1' : '0'); } catch { /* ignore */ }
+      else if (open) narrow();
       clearTimeout(animTimer);
       if (open) {
         // one layout change (the column appears), then slide/fade in on the compositor
@@ -557,6 +560,16 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
       }
       if (onToggle) onToggle(open);
     },
+    /** On a narrow page the panel is a drawer over the content: closed until asked for, and not remembered. */
+    setNarrow(v, closeOthers) {
+      if (v) wideOpen = open;
+      open = v ? false : wideOpen;
+      narrow = v ? closeOthers : null;
+      el.classList.remove('entering', 'leaving');
+      el.classList.toggle('closed', !open);
+      if (open) render();
+      if (onToggle) onToggle(open);
+    },
   };
   el.classList.toggle('closed', !open);
   // before anything is loaded the panel says so (later renders follow the editors)
@@ -566,7 +579,21 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
 
 /** Lays out `main` with the inspector column on its right. */
 export function withInspector(main, insp) {
-  return h('div', { class: 'insp-wrap' }, h('div', { class: 'insp-main' }, main), insp.el);
+  return sidePanels(h('div', { class: 'insp-wrap' }, h('div', { class: 'insp-main' }, main), insp.el), insp);
+}
+
+/** Below this width the messages need the whole page: the panels of `wrap` become drawers. */
+const NARROW = 880;
+export function sidePanels(wrap, ...panels) {
+  let narrow = false;
+  new ResizeObserver(([e]) => {
+    const w = e.contentRect.width;
+    if (!w || w < NARROW === narrow) return;
+    narrow = !narrow;
+    wrap.classList.toggle('drawer', narrow);
+    for (const p of panels) p.setNarrow(narrow, () => panels.forEach((x) => x !== p && x.setOpen(false)));
+  }).observe(wrap);
+  return wrap;
 }
 
 /** Toolbar button that shows / hides an inspector. */

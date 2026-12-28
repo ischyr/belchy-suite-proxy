@@ -7,7 +7,7 @@ import { on, state } from '../store.js';
 import { pget, pset, onProjectFlush } from '../pstore.js';
 import { sendRequestToIntruder, sendTextToComparer, sendRequestToMacros } from '../actions.js';
 import { requestEditorMenu, requestEditorItems, viewerMenu, enableUrlEncodeTyping } from '../menus.js';
-import { createInspector, inspectorToggle } from '../inspector.js';
+import { createInspector, inspectorToggle, sidePanels } from '../inspector.js';
 import { createActionsPanel, actionsToggle, applyVars } from '../customactions.js';
 import { followRedirect, locationOf } from '../redirect.js';
 import { startJob } from '../jobs.js';
@@ -1042,7 +1042,7 @@ export function init(root) {
     h('div', { class: 'rep-tl-bars' }),
     h('span', { class: 'rep-tl-info' }),
     h('button', { class: 'btn ghost sm rep-tl-clear', title: "Clear this tab's send history", onclick: () => cur() && clearHist(cur()) }, 'Clear'));
-  root.append(tabbar, toolbar, tl, h('div', { class: 'insp-wrap' }, h('div', { class: 'insp-main' }, split([reqPane.el, respPane.el], { dir: 'h', key: 'repeater-h' })), actions.el, insp.el));
+  root.append(tabbar, toolbar, tl, sidePanels(h('div', { class: 'insp-wrap' }, h('div', { class: 'insp-main' }, split([reqPane.el, respPane.el], { dir: 'h', key: 'repeater-h' })), actions.el, insp.el), actions, insp));
 
   // A temporary project is ephemeral: it never resurrects tabs from a previous run.
   const saved = pget('repeater', { tabs: [], groups: [], active: 0 });

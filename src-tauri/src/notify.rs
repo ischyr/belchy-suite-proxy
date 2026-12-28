@@ -145,8 +145,21 @@ fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
 }
 
+/// The privacy screen is on: nothing outside the window names a host, project or finding.
+static PRIVATE: AtomicBool = AtomicBool::new(false);
+
+pub fn private() -> bool {
+    PRIVATE.load(Ordering::SeqCst)
+}
+
+/// Returns the previous value.
+pub fn set_private(on: bool) -> bool {
+    PRIVATE.swap(on, Ordering::SeqCst)
+}
+
 fn show(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
+    let (title, body) = if private() { ("Belchy — something new", "The privacy screen is on: open Belchy to see it.") } else { (title, body) };
     let body: String = body.chars().take(300).collect();
     // automated tests record instead of popping notifications on the desktop
     if std::env::var_os("BELCHY_NOTIFY_DRY").is_none() {
@@ -267,7 +280,7 @@ pub(crate) fn interpret(event: &str, p: &Value, issue_floor: u8, intruder_name: 
                 let ms = now_ms().saturating_sub(start);
                 let issues = u(p, "issues");
                 let err = s(p, "error");
-                let body = if !err.is_empty() { format!("Stopped with an error: {err}") } else { format!("{} · {} · {}", plural(u(p, "done"), "request", "requests"), plural(issues, "new issue", "new issues"), dur(ms)) };
+                let body = if !err.is_empty() { format!("Stopped with an error: {err}") } else { format!("{} · {} · {}", plural(u(p, "done"), "request", "requests"), plural(issues, "new finding", "new findings"), dur(ms)) };
                 run("checks", "Active scan finished".into(), body, ms);
             }
         }
@@ -337,7 +350,7 @@ pub(crate) fn interpret(event: &str, p: &Value, issue_floor: u8, intruder_name: 
             }
             out.push(("oob".into(), format!("Out-of-band {proto} interaction"), body, None));
         }
-        "issues:new" => {
+        "issues:new" | "issues:address" => {
             for i in p.as_array().into_iter().flatten() {
                 // an OOB hit already notified on its own
                 if s(i, "source") == "oob" || sev_rank(s(i, "severity")) < issue_floor {
@@ -366,6 +379,7 @@ const EVENTS: &[&str] = &[
     "authmatrix:done",
     "oob:hit",
     "issues:new",
+    "issues:address",
 ];
 
 /// Starts listening (once per process).

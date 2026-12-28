@@ -47,6 +47,7 @@ export function article(id, { onNavigate, compact = false } = {}) {
         sec.steps ? h('ol', { class: 'hp-steps' }, sec.steps.map((s) => h('li', {}, s))) : null);
     }
   }
+  if (topic?.action) out.append(h('div', { class: 'row' }, h('button', { class: 'btn primary sm', onclick: () => { closeHelpPane(); emit(topic.action.event); } }, topic.action.label)));
   if (secs.childElementCount) out.append(secs);
   const related = (page || topic).related || [];
   if (related.length) {

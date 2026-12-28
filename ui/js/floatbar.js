@@ -6,6 +6,7 @@ import { invoke, listen } from './api.js';
 import { hydrateIcons, icon } from './icons.js';
 import { h, save, statusClass, installChromeGuards } from './util.js';
 import { initTheme } from './theme.js';
+import { initPrivacy } from './privacy.js';
 
 const T = window.__TAURI__;
 const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
@@ -196,6 +197,7 @@ addEventListener('keydown', (e) => {
 });
 
 async function main() {
+  initPrivacy(() => ({ hosts: queue.map((q) => q.host) }), { quiet: true });
   initTheme();
   installChromeGuards();
   hydrateIcons();

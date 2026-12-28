@@ -25,7 +25,9 @@
 🧩 **Custom actions.** Small JavaScript snippets as buttons in Repeater and Macros, for example "take the token from this response and put it in the next tab".<br>
 🕵️ **Looks like a real browser.** Optional Chrome TLS (JA3/JA4) and HTTP/2 fingerprints, plus a pause that lets you solve a CAPTCHA or bot challenge and then carries on.<br>
 🎛️ **Yours to arrange.** Star, hide and reorder the pages in the sidebar, or switch between sets such as *Web app* and *API test*. Every running attack, scan and probe is in one list, with pause and stop.<br>
-🗂️ **Projects in MongoDB.** History, scope, Repeater tabs, Intruder setup and macros are saved as you work, then reopened from the start screen.<br>
+🪟 **Two pages at once.** Drag a page to the edge of the window to have History next to Repeater, or any other pair.<br>
+🙈 **Safe to share your screen.** F8 blurs client addresses, names, cookies and tokens in every window.<br>
+🗂️ **Projects in MongoDB.** History, issues, scope, Repeater tabs, Intruder setup and macros are saved as you work, then reopened from the start screen.<br>
 📦 **Easy to hand over.** A themed Windows installer, and a Firefox extension that routes the browser through Belchy.
 
 <br>
@@ -62,7 +64,7 @@
 </tr>
 <tr>
 <td><b>Intruder.</b> Sniper, battering ram, pitchfork and cluster bomb, with timing, length, words, grep columns and filters. Here user ids are walked until an admin account turns up.</td>
-<td><b>Checks & Issues.</b> Passive checks run on proxy traffic as you browse; active checks run from a right-click. Checks are YAML you can edit.</td>
+<td><b>Checks & Issues.</b> More than 800 passive checks run on proxy traffic as you browse; active checks run from a right-click. Write your own in YAML, or copy a built-in one and change it.</td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/nuclei.png" alt="The Nuclei template library"></td>
@@ -71,6 +73,28 @@
 <tr>
 <td><b>Nuclei, built in.</b> Run the community templates, or your own, natively against your targets. Matches become issues.</td>
 <td><b>Building a macro.</b> Each request can run a custom action before it is sent and after its response.</td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/never-touched.png" alt="Never touched: unused links, buttons and forms, with the element marked in its page"></td>
+<td width="50%"><img src="assets/screenshots/side-by-side.png" alt="HTTP History next to Repeater in one window"></td>
+</tr>
+<tr>
+<td><b>Never touched.</b> The links, buttons and forms on the pages you visited that were never opened or sent, with admin areas, hidden elements and uploads first.</td>
+<td><b>Two pages at once.</b> Drag a page to the edge of the window: History next to Repeater, or any other pair.</td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/guided-first-run.png" alt="The guided first run: everything is blurred except the next step"></td>
+<td width="50%"><img src="assets/screenshots/welcome.png" alt="The welcome screen with recent projects, clients and open issues"></td>
+</tr>
+<tr>
+<td><b>Guided first run.</b> Proxy, certificate, browser, scope and a first changed request in a practice shop. Everything but the next step is blurred.</td>
+<td><b>Welcome screen.</b> Recent projects with client, colour, last activity, requests and open issues.</td>
+</tr>
+<tr>
+<td colspan="2"><img src="assets/screenshots/privacy-screen.png" alt="The privacy screen: names, cookies and tokens blurred"></td>
+</tr>
+<tr>
+<td colspan="2"><b>Privacy screen.</b> F8 blurs client addresses, names, cookies and tokens before you share your screen.</td>
 </tr>
 <tr>
 <td colspan="2"><img src="assets/screenshots/known-cves.png" alt="Known CVEs: products and versions seen in traffic with their vulnerabilities"></td>
@@ -108,9 +132,11 @@ cargo run              # debug build, the UI is embedded so no Node or Tauri CLI
 cargo build --release  # optimised binary: src-tauri/target/release/belchy.exe
 ```
 
-On start Belchy asks for a project: a **Temporary project**, a **New project** or an **existing one**, as Burp Pro does. The proxy starts listening on **127.0.0.1:8080** once you choose.
+On start Belchy asks for a project: a **Temporary project**, a **New project** or one of your **saved ones**, which are listed with client, last activity, requests and open issues. The proxy starts listening on **127.0.0.1:8080** once you choose.
 
-Then click **CA cert** in the top bar → *Install to Windows trust store*, and **Browser** to open Chrome, Edge or Brave already routed through Belchy.
+New to it? **Guided first run** on the start screen takes you from the certificate to catching and changing your first request, against a small practice shop that runs on your own computer.
+
+Otherwise, click **CA cert** in the top bar → *Install to Windows trust store*, and **Browser** to open Chrome, Edge or Brave already routed through Belchy.
 
 ## Windows installer
 
@@ -194,6 +220,7 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | **Dashboard** | Traffic, findings by severity, attack surface, testing coverage and running jobs. Live audit queues new in-scope requests for the checks. |
 | **HTTP History** | Every request and response, filterable by text, scope, status and static assets. Pretty, Raw, Hex and Render views (live or sandboxed); gzip, deflate, brotli and chunked bodies are decoded. Select several rows with Ctrl or Shift to send, highlight, comment on, pin or delete them together. Import Burp XML and HAR. |
 | **Intercept** | Hold requests (and responses), edit them, Forward or Drop. Content-Length is fixed for you. Match & Replace rewrites traffic on the fly. |
+| **Never touched** | Every link, button and form on the pages you visited that was never opened or sent: admin links, commented-out and hidden elements, unused form buttons. Rows leave the list as you use them. |
 | **Sitemap / Scope** | Host and path tree, with include/exclude globs such as `*.example.com` and `!cdn.example.com`. |
 | **Parameters** | Every input seen in your traffic, with types, values, endpoints and what makes it interesting. |
 | **Recon** | Endpoints and secrets mined from JavaScript as you browse. |
@@ -215,7 +242,7 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 
 | Tool | What it does |
 | --- | --- |
-| **Checks & Issues** | Passive and active checks written in YAML (injection, smuggling, CORS, headers, secrets and more), with every finding and its evidence. |
+| **Checks & Issues** | More than 800 passive checks (keys and passwords, error messages, exposed files and consoles, cookies, CORS, CSP, headers, reflected input, scripts, logins, API answers, personal data) and the active ones (injection, smuggling and more), in groups you can switch on and off, plus your own in YAML. A finding on 80 pages is one issue with 80 addresses, each with its own evidence. |
 | **Known CVEs** | Matches product versions seen in traffic against a CVE list stored offline, shows which are exploited in the wild or have a public exploit, and lets the AI judge which ones apply. |
 | **Nuclei** | Native runner for community or custom Nuclei HTTP templates; matches become issues. |
 | **Access control** | Replays traffic as other users to find broken access control. |
@@ -274,9 +301,10 @@ step 3   [ GET /my-account?id={{uid}} ] × 1
 One database per project, named `belchy_<name>`, written in the background in small batches. It holds:
 
 - HTTP history, with comments, highlights and edits;
+- issues, with their evidence and addresses;
 - scope, Repeater tabs, the Intruder configuration, macros and session variables.
 
-Switch, create or delete projects with the project chip in the header. A temporary project can be copied into a new saved one. MongoDB defaults to `mongodb://127.0.0.1:27017` and can be changed on the start screen.
+Switch, create or delete projects with the project chip in the header. A project can have a client and a colour; the colour marks its window. A temporary project can be copied into a new saved one. MongoDB defaults to `mongodb://127.0.0.1:27017` and can be changed on the start screen.
 
 - **Windows**: MongoDB Community Server, or `docker run -d --name belchy-mongo -p 27017:27017 -v belchy-mongo-data:/data/db mongo:7`
 - **Kali**: `./scripts/install-kali.sh --with-mongo` starts a `belchy-mongo` container. On CPUs without AVX it falls back to `mongo:4.4`.
@@ -290,6 +318,8 @@ Stored bodies are capped at 12 MB per response and 3 MB per request, because of 
 | Command palette (pages, requests, actions, settings) | Ctrl+K |
 | Recently viewed | Ctrl+E |
 | Jobs: everything that is running | Alt+J |
+| Two pages side by side / go to the other page | Ctrl+\ / F6 |
+| Privacy screen (blur addresses, names, cookies, tokens) | F8 |
 | Search the settings (on the Settings page) | Ctrl+F |
 | Toggle intercept | Ctrl+Shift+I |
 | Forward / Drop | Ctrl+Enter / Ctrl+D |
@@ -313,7 +343,9 @@ src-tauri/src/
   macros.rs       macro flows, cookie jar, variables, before/after scripts
   scripts.rs      custom actions library + the bridge that runs macro scripts in the UI
   checks.rs       YAML checks (passive + active) and issues;  liveaudit.rs feeds them
+  passivepack.rs  the built-in passive checks (assets/protected/packs);  facts.rs answers their harder questions
   nuclei.rs       native Nuclei template runner
+  untouched.rs    links, buttons and forms on visited pages that no request in History matches
   cvescan.rs      known vulnerabilities by version: versions.rs reads them, cvedb.rs is the offline CVE list (examples/cvepack.rs builds it)
   captcha.rs      challenge detection and the CAPTCHA pause
   race.rs         group sends: sequence, single connection, single-packet attack

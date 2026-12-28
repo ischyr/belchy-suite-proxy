@@ -8,6 +8,7 @@ import { initTheme } from './theme.js';
 import { initCaptcha } from './captcha.js';
 import { initExplainKey } from './explainblock.js';
 import { loadLicense } from './edition.js';
+import { initPrivacy } from './privacy.js';
 
 const T = window.__TAURI__;
 const id = window.__ATTACK_ID__;
@@ -28,7 +29,10 @@ async function saveText(name, content) {
   }
 }
 
+let target = null;
+
 async function main() {
+  initPrivacy(() => ({ hosts: target ? [target.host] : [] }), { quiet: true });
   initTheme(); // follows the main window's appearance setting (shared storage)
   hydrateIcons();
   initCaptcha({ notify: false });
@@ -69,6 +73,7 @@ async function main() {
     document.getElementById('attack-name').textContent = 'Attack not found';
     return;
   }
+  target = info.target;
   attack = { ...info, rows: [] };
   for (const r of info.rows) {
     seen.add(r.idx);

@@ -1,0 +1,382 @@
+# Logins, tokens, API answers and request parameters worth a closer look.
+@title Logins and tokens
+@tags auth, session
+@sev medium
+@conf firm
+@once host
+@desc {name}.
+@fix Follow OAuth 2.1 and OpenID Connect: code flow with PKCE, exact redirect addresses, short-lived tokens that travel in headers or HttpOnly cookies, never in addresses.
+@report Seen: {{match}}
+= jwt-known-secret | JWT signed with a known secret | critical | certain
+w request.headers (eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,})
+v jwt-known-secret
+% The signing secret is: {{match}}
+. The token's signature was made with a secret from tutorials or sample code. Anyone can issue a token for any user (use the JWT page).
+! Change the secret to at least 32 random bytes. All existing tokens become invalid.
++r Authorization: Bearer {jwt:your-256-bit-secret:{"alg":"HS256"}|{"sub":"1"}}~
+-r Authorization: Bearer {jwt:kk0-91-zz-long:{"alg":"HS256"}|{"sub":"1"}}~
+= jwt-known-secret-issued | JWT issued with a known secret | critical | certain
+/ (eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{20,})
+v jwt-known-secret
+% The signing secret is: {{match}}
+. The server issues tokens signed with a secret from tutorials or sample code. Anyone can issue a token for any user (use the JWT page).
+! Change the secret to at least 32 random bytes. All existing tokens become invalid.
++ {"token":"{jwt:secret:{"alg":"HS256"}|{"sub":"1"}}~"}
+-  {"token":"{jwt:kk0-91-zz-long:{"alg":"HS256"}|{"sub":"1"}}~"}
+= jwt-kid-path | JWT key ID looks like a path or query | medium | tentative
+w request.headers (eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)
+v jwt-kid
+. The server probably uses kid to find a key file or database row. Try ../../dev/null or a quote in it (JWT page).
+! Look the key ID up in a fixed list.
++r Authorization: Bearer {jwt:kk0:{"alg":"HS256","kid":"keys/prod.pem"}|{"sub":"1"}}~
+= jwt-local-issuer | JWT from a test or internal issuer | low
+w request.headers (eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)
+v jwt-local-issuer
+. The token names a development or internal login server. See whether production accepts tokens from there.
+! Accept tokens from the production issuer only.
++r Authorization: Bearer {jwt:kk0:{"alg":"HS256"}|{"iss":"http://localhost:8080/realms/shop"}}~
+= jwt-symmetric-oidc | OpenID Connect token signed with a shared secret | low
+w request.headers (eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)
+v jwt-symmetric-oidc
+. The token uses HS256, so everyone who can check it can also make one. Try to guess the secret offline (JWT page).
+! Sign with RS256 or ES256.
++r Authorization: Bearer {jwt:kk0:{"alg":"HS256"}|{"iss":"https://id.shop.example","aud":"web"}}~
+= jwt-refresh-as-access | Refresh token used to call an API | medium
+w request.headers (?i)authorization: bearer (eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)
+v jwt-refresh
+w response.status ^2
+. The API accepts a refresh token, which lives much longer than an access token.
+! Check the token's type.
++r Authorization: Bearer {jwt:kk0:{"alg":"HS256"}|{"sub":"1","type":"refresh"}}~
+= jwt-expired-accepted | Expired token still accepted | high
+f expired-jwt-accepted
+. The request succeeded with a token whose time was over, so the server doesn't check exp. A stolen token works for ever.
+! Check exp, and allow a minute of clock difference at most.
++r Authorization: Bearer {jwt:kk0:{"alg":"HS256"}|{"sub":"1","exp":1600000000}}~
+-r Authorization: Bearer {jwt:kk0:{"alg":"HS256"}|{"sub":"1","exp":4000000000}}~
+= jwt-id-token-as-access | ID token used to call an API | low | tentative
+f id-token-as-access
+. An ID token says who signed in; it isn't made for calling APIs. A token issued to another app of the same login server may be accepted too.
+! Accept access tokens only, and check aud.
++r Authorization: Bearer {jwt:kk0:{"alg":"RS256"}|{"aud":"web","nonce":"n1","at_hash":"x"}}~
+= weak-login-accepted | Login with a default or very common password | high | tentative
+f weak-login-accepted
+. The login seems to have worked with a password that is on every list.
+! Change it, and refuse common passwords when they are set.
++q POST /login
++b username=admin&password=admin123
++s 302
++h Location: /dashboard
++h Set-Cookie: sid={a32}; Path=/
+-q POST /login
+-b username=admin&password=admin123
+-  Invalid password
+= basic-weak-password | Basic authentication with a common password | high
+w request.headers (?im)^authorization: basic ([A-Za-z0-9+/=]{4,})
+v basic-weak
+w response.status ^2
+. The login in this request is a default or very common one, and the server accepted it.
+! Change the password.
++r Authorization: Basic {b64::admin:admin}~
+-r Authorization: Basic {b64::admin:Hq9xLm2zz}~
+= login-no-https | Login answer without HTTPS | high | certain
+w request.url ^http:
+w request.method ^POST$
+w request.params (?im)^((?:user_?|j_)?(?:password|passwd|pwd|pass))=.
+. Name and password were sent without encryption. Everyone on the way can read them.
+! Use HTTPS for the whole site.
++u http
++q POST /login
++b user=a&password=b
+= login-password-in-url | Password sent in the address | high | certain
+w request.query (?i)(?:^|&)((?:user_?|j_)?(?:password|passwd|pwd)=[^&]+)
+w response.status ^[23]
+. The password is part of the address and ends up in history, logs and Referer headers.
+! Send it in the body of a POST.
++q GET /login?user=a&password=Hq9xLm2
+= oauth-code-in-referer | Authorization code left in the address | low
+w request.query (?i)(?:^|&)(code=[\w.~-]{16,})
+w request.query (?i)(?:^|&)state=
+h content-type (?i)html
+w response.status ^200
+. The page shown after the login still has the code in its address. Scripts, history and other sites can see it.
+! Exchange the code at once and redirect to a clean address.
++q GET /cb?code={a32}&state=x
++ <p>ok</p>
+= oauth-token-query | Access token sent in the address | medium | certain
+w request.query (?i)(?:^|&)((?:access_token|id_token|refresh_token)=[\w.~-]{16,})
+. The token is part of the address and ends up in logs, history and Referer headers.
+! Send tokens in the Authorization header.
++q GET /api?access_token={a32}
+= oauth-client-secret-url | OAuth client secret in the address | high | certain
+w request.query (?i)(?:^|&)(client_secret=[^&]{6,})
+. The client secret was sent by the browser, so it is no secret.
+! Exchange codes on the server, or use PKCE without a secret.
++q GET /token?client_secret={a32}
+= oauth-password-grant | OAuth password grant in use | low | certain
+w request.params (?im)^(grant_type=password)$
+. The app collects the password itself and passes it on. Second factors and single sign-on don't work that way, and the password can be guessed through this address.
+! Use the code flow with PKCE.
++q POST /token
++b grant_type=password&username=a&password=b
+= oauth-weak-state | Short or fixed OAuth state | medium | tentative
+w request.params (?im)^response_type=
+w request.params (?im)^(state=(?:[\w-]{0,7}|1234\w*|state|test|random|xyz\w*))$
+. The state value is short or looks fixed, so it doesn't protect the login from CSRF.
+! Use at least 128 random bits, bound to the session.
++q GET /auth?response_type=code&client_id=x&state=xyz
+= oauth-plain-pkce | PKCE with the plain method | low | certain
+w request.params (?im)^(code_challenge_method=plain)$
+. The challenge is the verifier itself. Whoever sees the login address can redeem the code.
+! Send code_challenge_method=S256, and refuse plain on the login server.
++q GET /auth?response_type=code&code_challenge=x&code_challenge_method=plain
+= oauth-redirect-local | OAuth redirect address on localhost or without HTTPS | medium
+w request.params (?im)^response_type=
+w request.params (?im)^redirect_uri=(http://[^\s]+)
+. The code is sent to an address without HTTPS. If the login server accepts this for the production client, codes can be read on the way.
+! Register HTTPS addresses only, and remove development ones.
++q GET /auth?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fcb
+= oauth-broad-scope | Wide OAuth rights requested | info | certain
+w request.params (?im)^scope=(.*\b(?:admin|full_access|user_impersonation|Directory\.ReadWrite\.All|Mail\.ReadWrite|cloud-platform|https://mail\.google\.com/|repo|write:org)\b.*)$
+. The app asks for more rights than most apps need. A stolen token is worth that much more.
+! Ask only for what the function needs.
++q GET /auth?response_type=code&scope=openid%20admin
+= saml-response-seen | SAML response in a request | info | certain
+w request.params (?im)^(SAMLResponse)=\S{100,}
+t auth, saml
+. A login with SAML. Test it with the usual changes: remove the signature, change the NameID, wrap the signed part (XSW), add a comment in the name.
+! Use a maintained library, require signed assertions, and check audience, time and one-time use.
++q POST /saml/acs
++b SAMLResponse={a200}
+= saml-assertion-in-page | SAML assertion in a page | low | certain
+/ (?i)(<input[^>]*name=["']?SAMLResponse["' ][^>]*value=["'][A-Za-z0-9+/=]{100})
+t auth, saml
+. The page carries a login assertion. If it can be cached or read by scripts of others, it can be used to sign in within its lifetime.
+! Send Cache-Control: no-store, and keep the assertion's lifetime at a few minutes.
++ <input type="hidden" name="SAMLResponse" value="{a140}">
+= saml-relay-url | SAML RelayState is an address | low | tentative
+w request.params (?im)^RelayState=((?:https?:)?//\S+)
+t auth, open-redirect
+. After the login the browser may be sent to this address. Try another site in it.
+! Accept only paths of your own site.
++q POST /saml/acs
++b SAMLResponse=x&RelayState=https%3A%2F%2Fshop.example%2F
+= otp-in-response | One-time code in an answer | high | tentative
+h content-type (?i)json
+/ (?i)("(?:otp|otp_?code|one_?time_?(?:code|password)|verification_?code|sms_?code|mfa_?code|two_?factor_?code|pin_?code|activation_?code)"\s*:\s*"?\d{4,8}\b)
+. The code that should reach the user by SMS or mail is in the server's answer. The second factor protects nothing.
+! Never return the code. Compare it on the server.
++ {"status":"sent","otp":"482913"}
++h Content-Type: application/json
+= mfa-secret-in-response | Authenticator secret in an answer | medium | tentative
+/ (?i)(otpauth://(?:totp|hotp)/[^\s"'<>\\]{4,200}|"(?:totp|otp|mfa|two_?factor|2fa)_?secret"\s*:\s*"[A-Z2-7]{16,}")
+. The secret for the authenticator app is in the answer. That is normal once, while setting it up. If it can be read again later, one stolen session copies the second factor.
+! Show the secret only during set-up, and ask for the password first.
++ {"qr":"otpauth://totp/shop:ana?secret=ABCDEFGHIJKLMNOP"}
+= backup-codes-in-response | Recovery codes in an answer | medium | tentative
+/ (?i)("(?:backup|recovery|scratch)_?codes"\s*:\s*\[\s*"[\w-]{6,}")
+. Recovery codes replace the second factor. They should be shown once and stored only as hashes.
+! Show them once, after asking for the password.
++ {"recovery_codes":["ab12-cd34","ef56-gh78"]}
+= reset-token-in-response | Password reset token in an answer | high | tentative
+h content-type (?i)json
+/ (?i)("(?:reset_?(?:password_?)?token|password_?reset_?(?:token|link|url)|reset_?(?:link|url)|forgot_?token|verification_?token|confirm(?:ation)?_?token|invite_?token|magic_?link)"\s*:\s*"[^"]{8,300}")
+. The token that should only reach the user by mail is in the answer. Anyone can ask for a reset of any account and use it.
+! Send the token by mail only.
++ {"ok":true,"reset_token":"{a32}"}
++h Content-Type: application/json
+= login-lock-info | Login answer shows attempts left or lock status | info
+h content-type (?i)json|html
+/ (?i)("(?:failed_?(?:login_?)?attempts|attempts_?(?:left|remaining)|remaining_?attempts|login_?attempts|lock(?:ed)?_?until|is_?locked)"\s*:\s*[^,}\n]{1,40}|\b\d+ (?:login )?attempts? (?:left|remaining))
+. The answer tells how many attempts are left. It helps an attacker stay below the limit and shows which accounts exist.
+! Give the same answer for every failed login.
++ {"error":"bad","attempts_left":3}
++h Content-Type: application/json
+= session-list-tokens | Session tokens of other sessions in an answer | high | tentative
+h content-type (?i)json
+/ (?i)("(?:session_?(?:id|key|token)|sid|jsessionid)"\s*:\s*"[A-Za-z0-9+/_.=-]{20,}")
+. An answer contains session identifiers. If they belong to other sessions, reading this answer is enough to take them over.
+! Identify sessions in lists by another number.
++ [{"device":"Phone","session_id":"{a32}"}]
++h Content-Type: application/json
+
+@title API answers
+@tags api
+@sev low
+@conf tentative
+@once host
+@w response.status ^2
+@desc {name}.
+@fix Build each answer from a list of allowed fields, and check on the server who may see each object.
+@report Seen: {{match}}
+= api-internal-fields | Internal fields in an API answer
+h content-type (?i)json
+/ (?i)("(?:is_?(?:admin|superuser|staff|internal|deleted)|internal_?(?:notes?|id|comment)|deleted_?(?:at|by)|created_?by_?ip|risk_?score|fraud_?score|credit_?limit|margin|cost_?price|purchase_?price|admin_?notes?|private_?notes?)"\s*:\s*[^,}\n]{1,80})
+. The answer contains fields that no page needs. Try to send such a field back when saving (mass assignment).
++ {"id":7,"name":"Ana","is_admin":false}
++h Content-Type: application/json
+= api-ip-history | IP address and device of a user in an answer
+h content-type (?i)json
+/ (?i)("(?:last_?login_?ip|current_?sign_?in_?ip|last_?sign_?in_?ip|registration_?ip|signup_?ip|created_?ip|login_?ip|ip_?address)"\s*:\s*"[\da-f.:]{7,45}")
+t api, privacy
+. The answer shows from where a user signs in. For other users' records that is personal data nobody else should see.
++ {"last_login_ip":"203.0.113.7"}
++h Content-Type: application/json
+= api-total-count | Record count far above what is shown | info
+h content-type (?i)json
+/ (?i)"(?:total(?:_?(?:count|records|elements|items|results))?|count|recordsTotal)"\s*:\s*(\d{4,})\b
+. The answer tells how many records exist. Raise the page size and walk through the pages: exports of whole tables often need no more.
+! Limit page sizes on the server, and give each user only their own records.
++ {"items":[],"total":58213}
++h Content-Type: application/json
+= api-sequential-ids | Consecutive object numbers in an API | info
+h content-type (?i)json
+/ (?i)\{\s*"(?:id|user_?id|order_?id|invoice_?id|account_?id)"\s*:\s*(\d{1,9})\s*,
+t api, access-control
+. Objects have running numbers. Ask for the neighbours: if they answer, this is an IDOR. The IDOR hunter does this for you.
+! Check access to every object. Random IDs help, but don't replace the check.
++ {"id":1042,"status":"paid"}
++h Content-Type: application/json
+= api-debug-output | Debug information in an API answer | medium | firm
+h content-type (?i)json
+/ (?i)("(?:_?debug(?:_?info|bar)?|sql_?(?:query|statement)?|executed_?quer(?:y|ies)|query_?log|stack_?trace|backtrace|php_?version|server_?name|file_?path|document_?root)"\s*:\s*(?:"[^"\n]{3,200}|\{[^\n]{3,120}|\[\s*[{"][^\n]{3,120}))
+. The answer contains debugging data such as queries, folders or the server's name.
+! Turn debug output off in production.
++ {"data":[],"sql_query":"SELECT * FROM orders"}
++h Content-Type: application/json
+= api-env-dump | Environment variables in an answer | critical | firm
+/ ("(?:PATH|HOME|HOSTNAME|PWD|USER)"\s*:\s*"[^"\n]{1,200}"\s*,[\s\S]{0,2000}?"(?:PATH|HOME|HOSTNAME|PWD|NODE_ENV|KUBERNETES_SERVICE_HOST|AWS_REGION)"\s*:|(?m:^)(?:PATH=/usr[^\n]{4,120}\n[\s\S]{0,2000}?(?m:^)(?:HOME|PWD|HOSTNAME)=/?\w)|KUBERNETES_SERVICE_HOST[="':\s]+[\d.]+)
+. The answer lists the environment of the server process, which usually includes passwords and keys.
+! Remove the output and change every secret that was in it.
++ {"HOSTNAME":"web-1","PATH":"/usr/bin","NODE_ENV":"production"}
+= api-cloud-metadata | Cloud metadata in an answer | critical | firm
+/ (?i)("(?:instanceId|ami-id|instance-id)"\s*:\s*"(?:i|ami)-[0-9a-f]{8,17}"|"SecretAccessKey"\s*:\s*"[^"]{30,}"[\s\S]{0,60}?"Token"|"computeMetadata"|"azEnvironment"\s*:\s*"Azure\w+"|(?m:^)ami-id\s*\n)
+t api, ssrf, cloud
+. The answer comes from the cloud's internal metadata service. If a request value caused it, this is SSRF with access to the server's cloud role.
+! Block 169.254.169.254 for the application, and require IMDSv2.
++ {"accountId":"1","instanceId":"i-0abcdef1234567890"}
+= api-graphql-batch | GraphQL answers many queries in one request | low | firm
+h content-type (?i)json
+/ \A\s*(\[\s*\{\s*"data"\s*:)
+w request.body \A\s*\[\s*\{[^\n]*"query"
+. The server runs a list of queries at once. With that, limits on login attempts or codes can be passed.
+! Limit the number of operations per request.
++q POST /graphql
++b [{"query":"{me{id}}"}]
++ [{"data":{"me":null}}]
++h Content-Type: application/json
+= api-graphql-get | GraphQL query accepted in the address | low | firm
+w request.method ^GET$
+w request.params (?im)^query=(\s*(?:query|mutation|\{).{3,160})
+/ "(data|errors)"\s*:
+. GraphQL works with GET. If mutations work that way too, every site can trigger them (CSRF).
+! Accept POST with application/json only.
++q GET /graphql?query=%7Bme%7Bid%7D%7D
++ {"data":{"me":null}}
+= api-old-version | Old API version in use | info | certain
+w request.path (?i)/((?:api/)?v[01])/
+h content-type (?i)json
+. The page uses version 0 or 1 of the API. See whether other versions exist: old ones often lack checks that the new one has, and unreleased ones aren't finished.
+! Switch off versions that are no longer needed.
++q GET /api/v1/users
++ {}
++h Content-Type: application/json
+= api-xml-accepted | XML sent to the server | info | certain
+h content-type (?i)xml|json|html
+w request.body \A\s*(<\?xml[^>]{0,80}\?>|<(?:soap|soapenv|SOAP-ENV):Envelope)
+t api, xxe
+. The server reads XML. Test it for external entities with the XXE tester.
+! Turn off DTDs and external entities in the parser.
++q POST /ws
++b <?xml version="1.0"?><a/>
++ ok
+= api-method-override | Method override in a request | low | certain
+w request.headers (?im)^((?:x-http-method-override|x-method-override|x-http-method): \w+)
+. The client changes the method with a header. Rules in a firewall or proxy that look only at the real method can be passed that way.
+! Support the real methods, and ignore override headers.
++r X-HTTP-Method-Override: DELETE
++ ok
+
+@title Parameters to test
+@tags params
+@sev info
+@conf tentative
+@w response.status ^[23]
+@desc {name}.
+@fix Check the value on the server against what this function needs: a list of allowed values, a strict format, or an ID that is looked up.
+@report Parameter: {{match}}
+= param-url | Address in a parameter (SSRF, redirect) | low
+w request.params (?im)^([\w.\[\]-]+=(?:https?|ftp|gopher|file|dict|ldap)://\S{3,200})$
+. The parameter holds an address. If the server fetches it, try internal addresses and your out-of-band address (OOB page). If it redirects, try another site.
++q GET /fetch?u=https%3A%2F%2Fa.test%2Fx.png
+= param-path | File name or path in a parameter | low
+w request.params (?im)^((?:[\w.-]*(?:file|path|dir|folder|doc|document|template|page|include|view|module|layout|theme|lang(?:uage)?|locale))=[\w./\\-]{0,120}(?:\.(?:php|html?|txt|pdf|xml|json|jpe?g|png|csv|log|tpl|inc|jsp|aspx?|docx?|xlsx?)|/[\w.-]+))$
+. The parameter names a file. Try ../../../../etc/passwd or ..\..\windows\win.ini, with and without encoding (Files page).
++q GET /download?file=manual.pdf
+= param-sql | SQL in a parameter | high | firm
+w request.params (?im)^([\w.\[\]-]+=.{0,80}\b(?:select\s+[\w*,.\s()]{1,80}\s+from\s+\w+|order\s+by\s+\w+|insert\s+into\s+\w+|update\s+\w+\s+set\s+\w+\s*=|delete\s+from\s+\w+).{0,120})$
+. The client sends a piece of SQL to the server. Whoever changes it decides what the database does.
+! Build queries on the server, and let the client choose from fixed sort orders and filters.
++q GET /list?q=select+name+from+users
+= param-sort | Column name in a sort parameter | low
+w request.params (?im)^((?:sort(?:_?by|_?column|_?field)?|order(?:_?by)?|sidx|orderby|sortfield|group_?by)=[\w.]+(?:\s+(?:asc|desc)|,[\w.]+|)?)$
+. Column names can't be passed as query parameters, so developers often paste them into the SQL. Try id,(select 1) or a quote.
+! Compare the value with a list of allowed columns.
++q GET /orders?sort=created_at
+= param-command | Command or host in a parameter | medium
+w request.params (?im)^((?:cmd|command|exec|execute|run|ping|host(?:name)?|ip(?:_?addr(?:ess)?)?|domain|daemon|cli|shell)=[\w.: /-]{2,120})$
+. Such parameters often end in a command line. Try ;id, |id, $(id) and a delay (sleep 5) on your own test data.
+! Start programs with a list of arguments, never through a shell.
++q GET /tools?ping=10.0.0.5
+= param-template | Template text in a parameter | low
+w request.params (?im)^([\w.\[\]-]+=.{0,80}(?:\{\{.{1,60}\}\}|\$\{.{1,60}\}|<%.{1,60}%>).{0,60})$
+. The parameter holds template syntax. If the server evaluates it, this is template injection. Try {{7*7}} and ${7*7}.
++q GET /mail?body=Hello%20%7B%7Bname%7D%7D
+= param-html | Markup in a parameter | low
+w request.params (?im)^([\w.\[\]-]+=.{0,80}<(?:p|div|span|br|b|a|h\d|ul|table|strong|img)\b.{0,120})$
+. The client sends HTML that is stored or shown. See which tags and attributes survive: that decides whether stored XSS is possible.
+! Clean HTML on the server with a maintained library and a short list of tags.
++q POST /post
++b body=%3Cp%3EHello%3C%2Fp%3E
+= param-serialized | Serialized object in a parameter | high | firm
+w request.params (?m)^([\w.\[\]-]+=(?:rO0AB\S{10}|O:\d+:"\w+":|a:\d+:\{[si]:|gASV\S{6}|AAEAAAD/////\S{4}|BAh[bJ7I]\S{6}|/wE\S{20}))
+. The client sends a serialized object. If the server restores it, an attacker can choose classes and often run code.
+! Use JSON, and sign data that has to travel through the browser.
++q POST /state
++b s=a%3A1%3A%7Bs%3A1%3A%22x%22%3B%7D
+= param-base64-json | Base64 data in a parameter | info
+w request.params (?m)^[\w.\[\]-]+=((?:eyJ|W3si)[A-Za-z0-9+/_-]{12,}={0,2})$
+v json
+. The parameter holds readable data as Base64. Decode, change and encode it again (right-click › Hackvertor tags).
+! Sign the data, or keep it on the server.
++q GET /c?state={b64u::{"user":7,"role":"x"}}~
+= param-price | Price, discount or quantity in a parameter | medium
+w request.params (?im)^((?:price|amount|total|discount|unit_?price|cost|qty|quantity|fee|tax)=-?\d+(?:[.,]\d+)?)$
+w request.method ^(?:POST|PUT|PATCH)$
+. The client sends a price or quantity. Try 0, a negative number, a fraction and a very large one.
+! Calculate prices on the server and check quantities.
++q POST /cart
++b price=99.00
+= param-role | Role or admin switch in a parameter | medium
+w request.params (?im)^((?:is_?admin|admin|role|roles|user_?role|user_?type|access_?level|permissions?|group|debug|test|internal)=[\w-]{1,40})$
+. The client sends a role or a switch. Change it and see what happens.
+! Take rights from the session on the server.
++q POST /profile
++b role=user
+= param-xpath-ldap | LDAP or XPath filter in a parameter | medium
+w request.params (?im)^([\w.\[\]-]+=.{0,40}(?:\((?:uid|cn|mail|sAMAccountName|objectClass)=|//\w+\[|\bstarts-with\().{0,80})$
+. The client sends a piece of an LDAP or XPath filter. Whoever changes it decides what is found.
+! Build filters on the server, and escape values.
++q GET /find?f=(uid=ana)
+= param-mongo | MongoDB operator in a request | medium
+w request.body ("\$(?:where|regex|ne|gt|gte|lt|in|nin|or|and|exists|expr)"\s*:)
+. The client sends database operators. $where runs JavaScript in the database; $ne and $regex get around checks.
+! Accept plain values only, and refuse keys that start with $.
++q POST /search
++b {"name":{"$regex":"a"}}
++r Content-Type: application/json
+= param-callback-host | Host name taken from request headers | low
+w request.headers (?im)^((?:x-forwarded-host|x-host|x-forwarded-server|x-original-url|x-rewrite-url): \S+)
+. The request carries a header that changes host or path. If you didn't add it, a proxy did. See whether the application believes your own value.
+! Let the proxy overwrite these headers, and ignore them otherwise.
++r X-Forwarded-Host: shop.example
