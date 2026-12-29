@@ -6,8 +6,8 @@
 <h4 align="center">An intercepting HTTP(S) proxy for web application testing, built for speed.<br>Burp Pro-style tools on a Rust engine, in a desktop app that stays responsive at 100k requests.</h4>
 
 <p align="center">
-  <a href="assets/video/belchy.mp4"><img src="assets/video/belchy-preview.webp" width="100%" alt="Belchy in 30 seconds: a request is caught, changed in Repeater, tried with every number in Intruder, checked and explained"></a>
-  <br><em>Belchy in 30 seconds. Click it to watch the video with sound.</em>
+  <a href="assets/video/belchy.mp4?raw=true"><img src="assets/video/belchy-preview.webp" width="100%" alt="Belchy in 30 seconds: a request is caught, changed in Repeater, tried with every number in Intruder, checked and explained"></a>
+  <br><em>Belchy in 30 seconds. This preview is silent: click it to download the full video with sound (9 MB).</em>
 </p>
 
 <div align="center">
