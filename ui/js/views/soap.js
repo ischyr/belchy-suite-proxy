@@ -14,7 +14,7 @@ import { viewerMenu } from '../menus.js';
 import { startJob } from '../jobs.js';
 import { inScope } from '../scopematch.js';
 import { vaultAccounts, refreshVault } from '../vault.js';
-import { importClientCert } from '../netsettings.js';
+import { importClientCert } from '../certs.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const defaultAuth = () => ({ kind: 'none', username: '', password: '', token: '', ws: { username_token: false, username: '', password: '', password_type: 'digest', nonce: true, created: true, timestamp: false, ttl: 300, sign: false, cert_id: '', algorithm: 'sha256', sign_timestamp: true, sign_username_token: false, must_understand: true } });

@@ -1,7 +1,7 @@
 // Cross-view actions: send to Repeater/Intruder/Comparer, copy helpers, scope edits.
 import { invoke } from './api.js';
 import { state, emit } from './store.js';
-import { copyText, toEditorText, toast, h, modal } from './util.js';
+import { copyText, toEditorText, toast, h, modal, confirmDialog } from './util.js';
 import { togglePin, isPinned, setPinned } from './pins.js';
 import { rowById } from './store.js';
 
@@ -289,6 +289,57 @@ export function sendRequestToCache(target, text, m) {
   emit('send:cache', { target, text: toEditorText(text), mode: m || 'poison' });
 }
 
+/** Loads the request that starts a login into OAuth ▸ Test (does not run it). */
+export function sendRequestToOauthTest(target, text) {
+  emit('send:oauth-test', { target, text: toEditorText(text) });
+}
+export async function sendToOauthTest(id) {
+  const e = await getEntry(id);
+  if (e) sendRequestToOauthTest(e.target, e.request.raw);
+}
+
+/** Loads a request into JWT ▸ Test (does not run it). */
+export function sendRequestToJwtTest(target, text, token) {
+  emit('send:jwt-test', { target, text: toEditorText(text), token });
+}
+export async function sendToJwtTest(id) {
+  const e = await getEntry(id);
+  if (e) sendRequestToJwtTest(e.target, e.request.raw);
+}
+
+/** Loads a request into API spec ▸ Learn an endpoint (does not run it). */
+export function sendRequestToApiLearn(target, text) {
+  emit('send:api-learn', { target, text: toEditorText(text) });
+}
+export async function sendToApiLearn(id) {
+  const e = await getEntry(id);
+  if (e) sendRequestToApiLearn(e.target, e.request.raw);
+}
+
+/** Replaces the IDs in a request by real ones, from objects that exist or are made for it.
+ *  Resolves to the new text, or null when nothing was changed. */
+export async function fillRealIds(target, text, fresh) {
+  if (fresh && !(await confirmDialog('Create new objects for this request?', 'Belchy looks which endpoint gives each ID this request needs and calls it, so new objects appear on the server.', { ok: 'Create and fill in' }))) return null;
+  toast('Looking for real IDs…', 'info', 1800);
+  let r;
+  try {
+    r = await invoke('apichain_fill', { target, request: toEditorText(text), who: 'latest', fresh });
+  } catch (e) {
+    toast(String(e), 'error', 7000);
+    return null;
+  }
+  const real = r.used.filter((u) => u.real);
+  const lines = real.map((u) => `${u.name} = ${u.value}  (${u.from})`);
+  if (r.note) lines.push(r.note);
+  toast(lines.join('\n') || 'No real ID was found for this request', real.length ? 'ok' : 'warn', 8000);
+  return real.length ? r.request : null;
+}
+export async function fillEntryIds(id, fresh) {
+  const e = await getEntry(id);
+  const text = e && await fillRealIds(e.target, e.request.raw, fresh);
+  if (text) sendRequestToRepeater(e.target, text, shortName(e.summary.method, e.summary.path));
+}
+
 export async function sendToCache(id, m) {
   const e = await getEntry(id);
   if (e) sendRequestToCache(e.target, e.request.raw, m);
@@ -368,6 +419,12 @@ export function sendRequestToParamMiner(target, text) {
 export async function sendToParamMiner(id) {
   const e = await getEntry(id);
   if (e) sendRequestToParamMiner(e.target, e.request.raw);
+}
+
+/** Params → Discover on several History entries, look-alikes once. */
+export function discoverOnMany(ids) {
+  emit('navigate', 'params');
+  emit('params:many', ids);
 }
 
 /** Upload tester: the request's exact bytes when History has them (the file keeps its binary content). */

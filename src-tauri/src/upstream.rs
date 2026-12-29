@@ -80,6 +80,9 @@ pub struct ClientCertRule {
     /// PKCS#11 object id (hex), when source = "pkcs11"
     #[serde(default)]
     pub key_id: String,
+    /// PKCS#11 token serial number (empty: the first token found)
+    #[serde(default)]
+    pub token: String,
     /// force TLS 1.2 for this identity (RSA tokens that only sign PKCS#1 v1.5, not PSS)
     #[serde(default)]
     pub tls12_only: bool,
@@ -167,8 +170,33 @@ pub fn session_rules() -> Vec<ClientCertRule> {
     state().read().session.iter().map(|(r, _)| r.clone()).collect()
 }
 
+/// The PEM text of session-only certificates that came from a file: kept in memory, so the key
+/// is not left on disk unless the user saves the certificate.
+fn session_pems() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+pub fn keep_session_pem(id: &str, pem: String) {
+    session_pems().lock().unwrap().insert(id.to_string(), pem);
+}
+
+/// Takes a session-only certificate out of the session, to be saved: writes its file again.
+pub fn take_session_rule(data_dir: &Path, id: &str) -> Result<ClientCertRule> {
+    let rule = state().read().session.iter().find(|(r, _)| r.id == id).map(|(r, _)| r.clone()).ok_or_else(|| anyhow!("it is no longer in this session"))?;
+    if !rule.file.is_empty() {
+        let pem = session_pems().lock().unwrap().get(id).cloned().ok_or_else(|| anyhow!("its key is no longer in memory; import the file again"))?;
+        let dir = cert_dir(data_dir);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(&rule.file), pem)?;
+    }
+    remove_session_identity(id);
+    Ok(rule)
+}
+
 /// Forget a session-only client certificate (by rule id).
 pub fn remove_session_identity(id: &str) {
+    session_pems().lock().unwrap().remove(id);
     state().write().session.retain(|(r, _)| r.id != id);
     crate::client::clear_pool();
 }
@@ -192,7 +220,12 @@ pub fn configure(data_dir: &Path, rules: &[UpstreamRule], certs: &[ClientCertRul
         let loaded_id = match c.source.as_str() {
             // cached per certificate: re-saving settings must not reopen the token (and re-ask the PIN)
             "windows" => crate::tokenauth::windows_identity_cached(&c.id, &c.thumbprint),
-            "pkcs11" => crate::tokenauth::pkcs11_unlocked(&c.id).ok_or_else(|| anyhow!("token locked — unlock it in Settings ▸ Client certificates")),
+            // not logged in (yet, or any more) is no problem: Settings shows it, and a site that
+            // asks for the certificate opens the prompt
+            "pkcs11" => match crate::tokenauth::pkcs11_unlocked(c) {
+                Some(id) => Ok(id),
+                None => continue,
+            },
             _ => {
                 let path = cert_dir(data_dir).join(&c.file);
                 std::fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|pem| parse_identity(&c.id, &pem))
@@ -640,7 +673,7 @@ pub fn parse_identity(id: &str, pem_text: &str) -> Result<Identity> {
             "PRIVATE KEY" => key = Some(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(b.contents().to_vec()))),
             "RSA PRIVATE KEY" => key = Some(PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(b.contents().to_vec()))),
             "EC PRIVATE KEY" => key = Some(PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(b.contents().to_vec()))),
-            "ENCRYPTED PRIVATE KEY" => bail!("the private key is encrypted — decrypt it first, e.g. `openssl pkey -in key.pem -out key-plain.pem`"),
+            "ENCRYPTED PRIVATE KEY" => bail!("the private key is protected: enter its password"),
             _ => {}
         }
     }
@@ -650,8 +683,50 @@ pub fn parse_identity(id: &str, pem_text: &str) -> Result<Identity> {
     let key = key.ok_or_else(|| anyhow!("no private key found — add the key file (PEM) too"))?;
     let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
         .map_err(|e| anyhow!("the private key does not work with this certificate: {e}"))?;
+    // the certificate of this key goes first, wherever it was in the file
+    if let Some(mine) = signing_key.public_key().and_then(|k| spki_key(k.as_ref())) {
+        match chain.iter().position(|c| cert_key(c).is_none_or(|k| k == mine)) {
+            Some(i) => chain[..=i].rotate_right(1),
+            None => bail!("the private key belongs to another certificate, not to “{}”", describe(&chain[0]).0),
+        }
+    }
     let ck = certified_key(chain.clone(), signing_key);
     Ok(Identity { id: id.to_string(), chain, ck, kind: "pem", force_tls12: false, unlock: None, thumbprint: None, late_cert: false })
+}
+
+/// Opens a password-protected private key inside PEM text. Text without one comes back unchanged.
+pub fn open_pem(text: &str, password: &str) -> Result<String> {
+    if text.contains("Proc-Type: 4,ENCRYPTED") {
+        bail!("the private key is protected the old OpenSSL way. Convert it first: openssl pkey -in key.pem -out key-plain.pem");
+    }
+    if !text.contains("BEGIN ENCRYPTED PRIVATE KEY") {
+        return Ok(text.to_string());
+    }
+    if password.is_empty() {
+        bail!("the private key is protected: enter its password");
+    }
+    let mut out = String::new();
+    for b in pem::parse_many(text.as_bytes()).map_err(|e| anyhow!("not valid PEM: {e}"))? {
+        if b.tag() == "ENCRYPTED PRIVATE KEY" {
+            let k = pkcs8::EncryptedPrivateKeyInfoRef::try_from(b.contents()).map_err(|e| anyhow!("the private key can't be read: {e}"))?;
+            let plain = k.decrypt(password).map_err(|_| anyhow!("wrong password for the private key"))?;
+            out.push_str(&pem::encode(&pem::Pem::new("PRIVATE KEY", plain.as_bytes())));
+        } else {
+            out.push_str(&pem::encode(&b));
+        }
+    }
+    Ok(out)
+}
+
+/// The bare public key inside a SubjectPublicKeyInfo.
+fn spki_key(der: &[u8]) -> Option<Vec<u8>> {
+    use x509_parser::prelude::*;
+    SubjectPublicKeyInfo::from_der(der).ok().map(|(_, k)| k.subject_public_key.data.to_vec())
+}
+
+fn cert_key(der: &[u8]) -> Option<Vec<u8>> {
+    use x509_parser::prelude::*;
+    X509Certificate::from_der(der).ok().map(|(_, c)| c.public_key().subject_public_key.data.to_vec())
 }
 
 /// Leaf certificate details (subject CN, issuer CN, notAfter, SHA-256 fingerprint).
@@ -824,8 +899,50 @@ fn openssl_exe() -> PathBuf {
     PathBuf::from("openssl")
 }
 
-/// Converts a PKCS#12 bundle to PEM with the `openssl` CLI (handles legacy and modern bundles).
+/// Reads a PKCS#12 bundle (.p12 / .pfx) into PEM: the private key and its certificate chain, leaf
+/// first. Bundles the built-in reader doesn't know go to the `openssl` command, if there is one.
 pub fn p12_to_pem(bytes: &[u8], password: &str) -> Result<String> {
+    match p12_native(bytes, password) {
+        Ok(pem) => Ok(pem),
+        Err(e) if e.to_string().contains("password") => Err(e),
+        Err(e) => p12_openssl(bytes, password).map_err(|e2| if e2.to_string().contains("password") { e2 } else { anyhow!("this .p12 can't be read: {e:#}") }),
+    }
+}
+
+fn p12_native(bytes: &[u8], password: &str) -> Result<String> {
+    use p12_keystore::{error::Error, Pkcs12Archive};
+    let a = Pkcs12Archive::from_pkcs12(bytes, password).map_err(|e| match e {
+        Error::MacError(_) | Error::UnpadError => anyhow!("wrong .p12 password"),
+        e => anyhow!("{e}"),
+    })?;
+    let certs: Vec<&[u8]> = a.certs.iter().map(|c| c.cert.as_der()).collect();
+    let Some(k) = a.keys.first() else { bail!("there is no private key in it") };
+    // the certificate of this key: same id, else the one that isn't an issuer of another
+    let leaf = a
+        .certs
+        .iter()
+        .position(|c| k.local_key_id.as_ref().is_some_and(|id| c.local_key_id.as_ref() == Some(&id.0)))
+        .or_else(|| (0..certs.len()).find(|i| !certs.iter().enumerate().any(|(j, c)| j != *i && names(c).1 == names(certs[*i]).0)))
+        .ok_or_else(|| anyhow!("there is no certificate in it"))?;
+    // then its issuers, one after the other
+    let mut chain = vec![leaf];
+    while let Some(next) = (0..certs.len()).find(|i| !chain.contains(i) && names(certs[*i]).0 == names(certs[chain[chain.len() - 1]]).1) {
+        chain.push(next);
+    }
+    let mut out = pem::encode(&pem::Pem::new("PRIVATE KEY", k.key.as_der()));
+    for i in chain {
+        out.push_str(&pem::encode(&pem::Pem::new("CERTIFICATE", certs[i])));
+    }
+    Ok(out)
+}
+
+/// The raw subject and issuer names of a certificate.
+fn names(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    use x509_parser::prelude::*;
+    X509Certificate::from_der(der).map(|(_, c)| (c.subject().as_raw().to_vec(), c.issuer().as_raw().to_vec())).unwrap_or_default()
+}
+
+fn p12_openssl(bytes: &[u8], password: &str) -> Result<String> {
     let tmp = std::env::temp_dir().join(format!("belchy-p12-{}.p12", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     // PATH first, then where Git for Windows / Shining Light OpenSSL usually live
@@ -898,6 +1015,36 @@ mod tests {
         assert!(pick(&[], "example.com").is_none());
     }
 
+    /// .p12 made by the library's writer: modern and old encryption, the chain in the wrong order.
+    #[test]
+    fn reads_p12_without_openssl() {
+        use p12_keystore::{Certificate, EncryptionAlgorithm as E, KeyStore, KeyStoreEntry, PrivateKey, PrivateKeyChain};
+        let mk = |cn: &str| {
+            let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+            p.distinguished_name = rcgen::DistinguishedName::new();
+            p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+            (p, rcgen::KeyPair::generate().unwrap())
+        };
+        let (mut cap, cak) = mk("Test CA");
+        cap.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = cap.self_signed(&cak).unwrap();
+        let (p, k) = mk("Jane");
+        let leaf = p.signed_by(&k, &ca, &cak).unwrap();
+        for alg in [E::PbeWithHmacSha256AndAes256, E::PbeWithShaAnd3KeyTripleDesCbc, E::PbeWithShaAnd40BitRc4Cbc] {
+            for pass in ["s3cret ü", ""] {
+                let mut ks = KeyStore::new();
+                let c = |d: &[u8]| Certificate::from_der(d).unwrap();
+                ks.add_entry("jane", KeyStoreEntry::PrivateKeyChain(PrivateKeyChain::new(vec![1u8, 2], PrivateKey::from_der(&k.serialize_der()).unwrap(), [c(leaf.der()), c(ca.der())])));
+                let bytes = ks.writer(pass).encryption_algorithm(alg).write().unwrap();
+                let id = parse_identity("t", &p12_native(&bytes, pass).unwrap()).unwrap();
+                let cn: Vec<String> = id.chain.iter().map(|c| describe(c).0).collect();
+                assert_eq!(cn, ["Jane", "Test CA"], "{alg:?}");
+                assert_eq!(p12_native(&bytes, "wrong").unwrap_err().to_string(), "wrong .p12 password", "{alg:?}");
+            }
+        }
+        assert!(p12_native(b"nonsense", "x").is_err());
+    }
+
     #[test]
     fn parses_pem_identity_and_describes_it() {
         let mut params = rcgen::CertificateParams::new(vec!["client.test".to_string()]).unwrap();
@@ -914,5 +1061,16 @@ mod tests {
         assert_eq!(fp.len(), 95);
         assert!(parse_identity("t", &cert.pem()).unwrap_err().to_string().contains("no private key"));
         assert!(parse_identity("t", "nope").is_err());
+        // someone else's key, and the issuer's certificate first in the file
+        let (other, okey) = (rcgen::CertificateParams::new(vec!["other.test".to_string()]).unwrap(), rcgen::KeyPair::generate().unwrap());
+        let other = other.self_signed(&okey).unwrap();
+        assert!(parse_identity("t", &format!("{}{}", cert.pem(), okey.serialize_pem())).unwrap_err().to_string().contains("belongs to another certificate"));
+        let id = parse_identity("t", &format!("{}{}{}", other.pem(), cert.pem(), key.serialize_pem())).unwrap();
+        assert_eq!((id.chain.len(), describe(&id.chain[0]).0), (2, "Belchy Test Client".to_string()));
+        // a protected key (made with openssl pkcs8 -topk8, password "abc")
+        let enc = &pem::encode(&pem::Pem::new("ENCRYPTED PRIVATE KEY", base64::engine::general_purpose::STANDARD.decode("MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBAiUiSpWfILILBa3i1nJW5OAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQCmUd1cJh1Crm6HQjXggUbwSBkJrtKEgwGS4xD6Dt58Q1X4k71SPE3C53lmTGb5jp5SabCSJrzJA8HcrzMTCQiNds8aM8LWdKh3XavxAHlzUr1OBuo1CIN24QuU3/sqITsRICTvuUO7BnXNer/nCr7a1SiYAl0lGaK8mCpAjuVZtETsZahJvLCA5dS7oEddHfSHfHFwh+SLbXUmwR4OURh23w4Q==").unwrap()));
+        assert!(open_pem(enc, "").unwrap_err().to_string().contains("enter its password"));
+        assert!(open_pem(enc, "x").unwrap_err().to_string().contains("wrong password"));
+        assert!(open_pem(enc, "abc").unwrap().contains("BEGIN PRIVATE KEY"));
     }
 }

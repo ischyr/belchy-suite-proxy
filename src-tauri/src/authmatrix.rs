@@ -605,7 +605,7 @@ fn row_flag(cells: &[Cell], columns: &[Column]) -> Verdict {
 }
 
 /// Removes the named headers (lower-case names) from a request; the body stays as it was.
-fn strip_headers(request: &[u8], names: &[String]) -> Vec<u8> {
+pub(crate) fn strip_headers(request: &[u8], names: &[String]) -> Vec<u8> {
     let sep = authz::find_head_end(request);
     let head = String::from_utf8_lossy(&request[..sep.0]);
     let lines: Vec<String> = head

@@ -1385,6 +1385,7 @@ impl Engine {
         self.live_audit.reset();
         self.live_notes.reset_from(&self.history.read());
         self.ai_usage.load(kv.get("ai.usage"), kv.get("ai.cache"));
+        self.ai_usage.price_missing(&self.assistant.config().prices);
         self.idor.load(kv.get("idor.cfg"), kv.get("idor.state"));
         self.autopilot.load(kv.get("autopilot.runs"));
         self.ai_scan.load(kv.get("aiscan.config"), kv.get("aiscan.items"));

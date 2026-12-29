@@ -280,7 +280,7 @@ export const CATEGORIES = [
       ['BCH-API-06', 'API6: Unrestricted access to sensitive business flows', 'Automatable flows (ticket buying, sign-up bonuses, reservations, comments) without anti-automation.', 'A04', 'ratelimit'],
       ['BCH-API-07', 'API7: Server-side request forgery', 'URL fields in API payloads (avatars, webhooks, imports, previews) fetched server-side.', 'A10', 'fuzzer', 'request forgery|SSRF'],
       ['BCH-API-08', 'API8: Security misconfiguration', 'Verbose errors, permissive CORS, unnecessary methods, missing TLS, default configs on the API gateway.', 'A05', 'cors'],
-      ['BCH-API-09', 'API9: Improper inventory management', 'Old versions (/v1 vs /v2), beta / staging / internal hosts, undocumented endpoints still live with weaker controls.', 'A05 A06', 'jsrecon'],
+      ['BCH-API-09', 'API9: Improper inventory management', 'Old versions (/v1 vs /v2), beta / staging / internal hosts, undocumented endpoints still live with weaker controls.', 'A05 A06', 'apispec'],
       ['BCH-API-10', 'API10: Unsafe consumption of APIs', 'Data from third-party APIs trusted without validation; following redirects; sending data to third parties over HTTP.', 'A08'],
       ['BCH-API-11', 'Content-type & format confusion', 'Switch JSON ↔ XML / form / multipart: different parsers, XXE, validation bypass, CSRF via text/plain.', 'A03 A05', 'repeater'],
     ],

@@ -2,6 +2,7 @@
 // body parameters, cookies, headers — decoded, and editable in place in editable editors.
 // Edits go through the editor's undo stack (Ctrl+Z works). A "Selected text" section decodes
 // whatever is selected (URL, Base64, HTML, JWT) and can write it back re-encoded.
+import { sameChanged } from './samevalue.js';
 import { h, esc, debounce, copyText } from './util.js';
 import * as es from './emptystate.js';
 import { icon } from './icons.js';
@@ -498,6 +499,7 @@ export function createInspector({ parts, storeKey = 'insp', onToggle = null }) {
     }
     if (!any) body.append(es.note('Nothing to inspect yet', 'sm'));
     body.scrollTop = scroll;
+    sameChanged();
   }
 
   const refresh = debounce(render, 120);

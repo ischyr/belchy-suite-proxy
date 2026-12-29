@@ -610,7 +610,7 @@ fn jwt(t: &str) -> Option<(Value, Value)> {
 // ---------------------------------------------------------------------------- validators
 
 /// Secrets from tutorials, framework defaults and sample configurations.
-const KNOWN: &[&str] = &[
+pub(crate) const KNOWN: &[&str] = &[
     "secret", "your-256-bit-secret", "your-384-bit-secret", "your-512-bit-secret", "secretkey", "secret-key", "secret_key", "SECRET", "SECRET_KEY", "mysecret", "mysecretkey", "my-secret-key", "supersecret", "super-secret", "supersecretkey", "super_secret_key", "super-secret-key", "your-secret-key", "your_secret_key", "yoursecretkey",
     "jwt_secret", "jwtsecret", "jwt-secret", "JWT_SECRET", "jwt", "shhhhh", "shhhhhhared-secret", "keyboard cat", "keyboardcat", "changeme", "change-me", "changeit", "ChangeMe", "password", "123456", "12345678", "test", "testing", "dev", "development", "devkey", "dev-secret", "default", "admin", "key", "private", "token", "example_key", "topsecret",
     "s3cr3t", "somesecret", "some-secret", "session_secret", "session-secret", "cookie_secret", "cats", "qwerty", "passw0rd", "hello", "123", "1234", "a-string-secret-at-least-256-bits-long", "super-secret-jwt-token-with-at-least-32-characters-long", "CHANGE_ME", "CHANGEME", "not-a-secret", "thisisasecret", "ThisIsMySecret",

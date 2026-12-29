@@ -9,7 +9,8 @@ import { getThemePref, setThemePref, onThemeChange } from '../theme.js';
 import { matchReplaceCard, http2Card } from '../matchreplace.js';
 import { oobCard } from '../oob.js';
 import { profilesCard } from '../profiles.js';
-import { upstreamCard, clientCertCard, winAuthCard, networkCard } from '../netsettings.js';
+import { upstreamCard, winAuthCard, networkCard } from '../netsettings.js';
+import { clientCertCard } from '../certs.js';
 import { impersonationCard } from '../impersonation.js';
 import { licenseCard } from '../edition.js';
 import { invisibleCard } from '../invisible.js';
@@ -69,7 +70,7 @@ function appearanceCard() {
     picker.querySelectorAll('.theme-opt').forEach((b) => b.classList.toggle('on', b.dataset.theme === cur));
   };
   for (const [id, name, ic, desc] of THEMES) {
-    picker.append(h('button', { class: 'theme-opt', 'data-theme': id, onclick: () => { setThemePref(id); render(); } },
+    picker.append(h('button', { class: 'theme-opt', 'data-theme': id, onclick: (e) => { setThemePref(id, e.currentTarget); render(); } },
       preview(id),
       h('div', { class: 'name' }, iconEl(ic), name),
       h('div', { class: 'desc' }, desc)));

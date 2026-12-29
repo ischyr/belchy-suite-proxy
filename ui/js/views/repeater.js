@@ -1,4 +1,4 @@
-import { h, toast, fmtBytes, split, store, save, debounce, parseUrlTarget, toggleSwitch, contextMenu, toEditorText, modal, statusClass, formDialog, originOf } from '../util.js';
+import { h, toast, fmtBytes, split, store, save, debounce, parseUrlTarget, toggleSwitch, contextMenu, closeMenu, toEditorText, modal, statusClass, formDialog, originOf } from '../util.js';
 import * as es from '../emptystate.js';
 import { iconEl, icon } from '../icons.js';
 import { createEditorPane, createMessagePane, requestUrl } from '../editor.js';
@@ -12,6 +12,9 @@ import { createActionsPanel, actionsToggle, applyVars } from '../customactions.j
 import { followRedirect, locationOf } from '../redirect.js';
 import { startJob } from '../jobs.js';
 import { noteView, registerKind, registerSource, updateRecent, reqBadge } from '../recent.js';
+import { createTabPreview, toggleTabList, refreshTabList, closeTabList, tabListOpen, stepTabSwitcher } from '../tabtools.js';
+import { openTabChange } from '../tabchangeview.js';
+import { changedText } from '../tabchange.js';
 
 const DEFAULT_REQ = 'GET / HTTP/1.1\nHost: example.com\nUser-Agent: Belchy\nAccept: */*\nConnection: close\n\n';
 
@@ -40,14 +43,14 @@ const GROUP_COLORS = ['#ff6a35', '#f5be55', '#4caf82', '#5b9bd5', '#b084e9', '#e
 const groupOf = (t) => (t && t.groupId ? groups.find((g) => g.id === t.groupId) : null);
 const tabsInGroup = (gid) => tabs.filter((t) => t.groupId === gid);
 
-let tl, tabbar, reqPane, respPane, sendBtn, backBtn, fwdBtn, followBtn, schemeSel, hostIn, portIn, protoSeg, actions;
+let tl, tabbar, strip, listBtn, preview, reqPane, respPane, sendBtn, backBtn, fwdBtn, followBtn, schemeSel, hostIn, portIn, protoSeg, actions;
 
 const cur = () => tabs.find((t) => t.id === activeId);
 
 // Repeater tabs belong to the project (saved in MongoDB for disk projects).
 function persistNow() {
   pset('repeater', {
-    tabs: tabs.map((t) => ({ uid: t.uid, name: t.name, target: t.target, text: t.text, groupId: t.groupId || null, hidx: t.hidx })),
+    tabs: tabs.map((t) => ({ uid: t.uid, name: t.name, target: t.target, text: t.text, groupId: t.groupId || null, hidx: t.hidx, used: t.used || 0 })),
     groups: groups.map((g) => ({ id: g.id, name: g.name, color: g.color, collapsed: !!g.collapsed })),
     active: tabs.findIndex((t) => t.id === activeId),
   });
@@ -76,13 +79,14 @@ function deferPersist() {
   if (persistTimer) persist();
 }
 
-function newTab({ name, target, text, groupId, uid, hist, hidx } = {}, activate = true) {
+function newTab({ name, target, text, groupId, uid, hist, hidx, used } = {}, activate = true) {
   const id = seq++;
   const t = {
     id,
     uid: uid || newUid(),
     name: name || String(id),
     groupId: groupId || null,
+    used: used || 0, // when it was last on screen, for Ctrl+Tab
     target: target ? { ...target } : { host: 'example.com', port: 443, tls: true },
     text: text ?? DEFAULT_REQ,
     response: null,
@@ -289,6 +293,65 @@ function closeGroup(g) {
   });
 }
 
+// ---- one change in many tabs ------------------------------------------------
+
+/** Puts a changed request into a tab; in the open one only the part that differs is typed over, so Ctrl+Z works. */
+function putRequest(t, text, target) {
+  t.target = { ...target };
+  if (t.id === activeId) {
+    const now = reqPane.editor.value;
+    let a = 0;
+    while (a < now.length && a < text.length && now[a] === text[a]) a++;
+    let z = 0;
+    while (z < now.length - a && z < text.length - a && now[now.length - 1 - z] === text[text.length - 1 - z]) z++;
+    // the change is in the head: positions are the same as shown unless something before it is folded
+    if (now !== text) {
+      if (reqPane.editor.displayValue.startsWith(now.slice(0, now.length - z))) reqPane.editor.replaceRange(a, now.length - z, text.slice(a, text.length - z));
+      if (reqPane.editor.value !== text) reqPane.editor.value = text;
+    }
+    renderTarget();
+    syncProtocol();
+  }
+  t.text = text;
+}
+
+/** Repeater › Change many tabs: a cookie, header or host in a group, one address or every tab. */
+function changeMany({ group = null, only = null } = {}) {
+  if (cur()) { cur().text = reqPane.editor.value; readTarget(); }
+  closeTabList();
+  preview.hide();
+  const textOf = (t) => (t.id === activeId ? reqPane.editor.value : t.text || '');
+  openTabChange({
+    group, only,
+    tabs: () => tabs.map((t) => ({ ...tabInfo(t), target: t.target, text: textOf(t) })),
+    apply: (plans) => {
+      const back = [];
+      for (const [id, plan] of plans) {
+        const t = tabs.find((x) => x.id === id);
+        const before = t && textOf(t);
+        const text = t && changedText(before, plan);
+        if (text == null) continue;
+        back.push({ t, text: before, target: { ...t.target }, after: text });
+        putRequest(t, text, plan.target);
+      }
+      renderTabs();
+      persist();
+      toast(`Changed ${back.length} tab${back.length === 1 ? '' : 's'}. Nothing was sent.`, 'ok', 12000, {
+        label: 'Undo',
+        onClick: () => {
+          // a tab edited since then keeps its newer text
+          const now = back.filter((b) => tabs.includes(b.t) && textOf(b.t) === b.after);
+          for (const b of now) putRequest(b.t, b.text, b.target);
+          renderTabs();
+          persist();
+          const left = back.length - now.length;
+          toast(left ? `${now.length} changed back. ${left} ${left === 1 ? 'was' : 'were'} edited or closed since then, so ${left === 1 ? 'it stays' : 'they stay'} as ${left === 1 ? 'it is' : 'they are'}.` : `${now.length} tab${now.length === 1 ? '' : 's'} changed back`, 'info', 4000);
+        },
+      });
+    },
+  });
+}
+
 /** The endpoint of a tab for grouping: host + path with id-like segments generalised. */
 function endpointOf(t) {
   const line = ((t.id === activeId ? reqPane.editor.value : t.text) || '').split('\n')[0].trim();
@@ -357,7 +420,7 @@ async function sendInOrder(g) {
 }
 
 function closeTab(id) {
-  const el = tabbar.querySelector(`.tab[data-id="${id}"]`);
+  const el = strip.querySelector(`.tab[data-id="${id}"]`);
   if (el && !el.classList.contains('tab-closing')) {
     el.classList.add('tab-closing');
     setTimeout(() => removeTab(id), 160);
@@ -392,15 +455,43 @@ function removeTab(id) {
   persist();
 }
 
+/** Where the request and the response of the open tab are scrolled to, and what is selected. */
+function keepPlace(t) {
+  const a = reqPane.editor.textarea;
+  const b = respPane.editor.textarea;
+  t.place = { sel: [a.selectionStart, a.selectionEnd], req: [a.scrollTop, a.scrollLeft], resp: [b.scrollTop, b.scrollLeft], text: a.value, of: t.response };
+}
+
+/** Going back to a tab shows it as it was left (unless it has other text by now). */
+function backToPlace(t) {
+  const p = t.place;
+  t.place = null;
+  if (!p) return;
+  const a = reqPane.editor.textarea;
+  const b = respPane.editor.textarea;
+  if (a.value === p.text) {
+    a.setSelectionRange(...p.sel);
+    [a.scrollTop, a.scrollLeft] = p.req;
+  }
+  if (p.of && p.of === t.response) [b.scrollTop, b.scrollLeft] = p.resp;
+}
+
+let lastUsed = 0;
 function activateTab(id) {
   const prev = cur();
-  if (prev) prev.text = reqPane.editor.value;
+  if (prev) {
+    prev.text = reqPane.editor.value;
+    if (prev.id !== id) keepPlace(prev);
+  }
   activeId = id;
   const t = cur();
+  lastUsed = Math.max(Date.now(), lastUsed + 1);
+  t.used = lastUsed;
   reqPane.editor.value = t.text;
   renderTarget();
   renderResponse();
   renderTabs();
+  backToPlace(t);
   persist();
   noteView('repeater', recentTab(t));
 }
@@ -418,17 +509,17 @@ function tabEl(t) {
   const name = h('span', { class: 'tab-name' }, t.name);
   const el = h(
     'div',
-    { class: 'tab' + (t.id === activeId ? ' active' : '') + (t.fresh ? ' tab-new' : '') + (t.groupId ? ' grouped' : ''), title: 'Double-click to rename · drag to reorder or group', 'data-id': t.id, draggable: 'true' },
+    { class: 'tab' + (t.id === activeId ? ' active' : '') + (t.fresh ? ' tab-new' : '') + (t.groupId ? ' grouped' : ''), 'data-id': t.id, draggable: 'true' },
     t.busy ? h('span', { class: 'busy-dot' }) : null,
     name,
-    !t.busy && (t.error || t.status) ? h('span', { class: 'tab-st ' + (t.error ? 'err' : statusClass(t.status)), title: t.error ? t.error : `Last response shown: ${t.status}` }, t.error ? 'ERR' : String(t.status)) : null,
+    !t.busy && (t.error || t.status) ? h('span', { class: 'tab-st ' + (t.error ? 'err' : statusClass(t.status)) }, t.error ? 'ERR' : String(t.status)) : null,
     h('span', { class: 'tab-x', html: icon('x'), onclick: (e) => { e.stopPropagation(); closeTab(t.id); } }),
   );
   el.addEventListener('click', () => t.id !== activeId && activateTab(t.id));
   el.addEventListener('auxclick', (e) => e.button === 1 && closeTab(t.id));
   el.addEventListener('dblclick', () => renameTab(t, name));
   el.addEventListener('dragstart', (e) => { dragId = t.id; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
-  el.addEventListener('dragend', () => { dragId = null; tabbar.querySelectorAll('.drop-into').forEach((x) => x.classList.remove('drop-into')); el.classList.remove('dragging'); });
+  el.addEventListener('dragend', () => { dragId = null; strip.querySelectorAll('.drop-into').forEach((x) => x.classList.remove('drop-into')); el.classList.remove('dragging'); });
   el.addEventListener('dragover', (e) => { if (dragId != null) e.preventDefault(); });
   el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); dropOnTab(t); });
   el.addEventListener('contextmenu', (e) => {
@@ -438,6 +529,7 @@ function tabEl(t) {
       { label: 'Duplicate tab', action: () => newTab({ name: t.name + ' copy', target: t.target, text: t.id === activeId ? reqPane.editor.value : t.text, groupId: t.groupId }) },
       { label: 'Add to group', submenu: groupMenuItems(t) },
       { label: 'Group tabs by endpoint', action: groupByEndpoint },
+      { label: 'Change many tabs…', action: () => changeMany({ group: t.groupId }) },
       t.hist.length ? { label: `Clear this tab's history (${t.hist.length} send${t.hist.length === 1 ? '' : 's'})`, action: () => { if (t.id !== activeId) activateTab(t.id); clearHist(t); } } : null,
       { label: 'Send to Macros', action: () => sendRequestToMacros(t.target, t.id === activeId ? reqPane.editor.value : t.text, t.name) },
       { sep: true },
@@ -474,6 +566,7 @@ function groupChip(g, members) {
     e.preventDefault();
     contextMenu(e.clientX, e.clientY, [
       { label: g.running ? 'Stop sending' : 'Send in order', hint: '▶', action: () => sendInOrder(g) },
+      { label: 'Change cookie, header or host…', action: () => changeMany({ group: g.id }) },
       { label: g.collapsed ? 'Expand' : 'Collapse', action: () => toggleCollapse(g) },
       { sep: true },
       { header: 'Race / timing (results in a window)' },
@@ -492,8 +585,163 @@ function groupChip(g, members) {
   return chip;
 }
 
+// ---- the tab bar -----------------------------------------------------------
+
+// Tabs run over a second row when one is not enough; with more than that the strip scrolls a row
+// at a time. With the second row switched off it is one line that scrolls sideways.
+let twoRows = store('rep.tabRows', true);
+let hoverPreview = store('rep.tabPreview', true);
+let renaming = false; // a name is being typed in the bar: it is drawn again when that is done
+let inView = null; // the active tab the strip was last scrolled to
+
+/** One row of tabs, gap included. */
+const rowStep = () => {
+  const t = strip.querySelector('.tab, .tab-group-chip');
+  return t ? t.offsetHeight + 3 : 33;
+};
+
+/** Marks the strip when it uses two rows and says on the list button how many tabs are out of view. */
+function measureTabs() {
+  if (!strip.clientWidth) return; // the page is not on screen
+  strip.classList.toggle('two', twoRows && strip.scrollHeight > rowStep() * 1.5);
+  const box = strip.getBoundingClientRect();
+  let out = 0;
+  for (const el of strip.querySelectorAll('.tab')) {
+    const r = el.getBoundingClientRect();
+    const mid = twoRows ? (r.top + r.bottom) / 2 : (r.left + r.right) / 2;
+    if (twoRows ? mid < box.top || mid > box.bottom : mid < box.left || mid > box.right) out++;
+  }
+  strip.classList.toggle('more-left', !twoRows && strip.scrollLeft > 2);
+  strip.classList.toggle('more-right', !twoRows && strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2);
+  listBtn.classList.toggle('more', out > 0);
+  listBtn.querySelector('.tab-list-n').textContent = out ? `${out} more` : String(tabs.length);
+  listBtn.title = `All tabs (Ctrl+Shift+A): ${tabs.length} open${out ? `, ${out} out of view` : ''}`;
+}
+
+function showActiveTab() {
+  const el = strip.querySelector('.tab.active');
+  if (!el || !strip.clientWidth) return;
+  const box = strip.getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  if (twoRows) {
+    const step = rowStep();
+    const row = Math.round((r.top - box.top + strip.scrollTop) / step);
+    const first = Math.round(strip.scrollTop / step);
+    if (row < first) strip.scrollTop = row * step;
+    else if (row > first + 1) strip.scrollTop = (row - 1) * step;
+  } else if (r.left < box.left + 24) strip.scrollLeft += r.left - box.left - 24;
+  else if (r.right > box.right - 24) strip.scrollLeft += r.right - box.right + 24;
+  inView = activeId;
+}
+
+function setTwoRows(v) {
+  twoRows = v;
+  save('rep.tabRows', v);
+  strip.classList.toggle('one-line', !v);
+  strip.scrollTop = 0;
+  strip.scrollLeft = 0;
+  showActiveTab();
+  measureTabs();
+}
+
+/** What the tab list and the hover preview show of a tab. */
+function tabInfo(t) {
+  const line = (t.id === activeId ? reqPane.editor.displayValue : t.text || '').slice(0, 4096).split('\n', 1)[0].trim();
+  const [method = '', target = '/'] = line.split(/\s+/);
+  const { host = '', port, tls } = t.target || {};
+  const at = host + (+port === (tls ? 443 : 80) ? '' : ':' + port);
+  const abs = /^https?:\/\/[^/?#]*/i.exec(target); // a proxy-style request line has the address in it
+  const path = abs ? target.slice(abs[0].length) || '/' : target;
+  const g = groupOf(t);
+  const e = t.hist[t.hidx];
+  return { id: t.id, name: t.name, method: method.toUpperCase(), path, host: at, origin: `${tls ? 'https' : 'http'}://${at}`,
+    status: t.status, error: t.error, busy: t.busy, size: e ? e.size : null, ms: t.ms, time: e ? e.time : null, sends: t.hist.length,
+    active: t.id === activeId, group: g ? { id: g.id, name: g.name, color: g.color } : null };
+}
+
+/** The request and response of a tab for its preview; a saved response is rebuilt the first time. */
+function tabContent(id) {
+  const t = tabs.find((x) => x.id === id);
+  if (!t) return {};
+  const e = t.hist[t.hidx];
+  const view = t.response || (e && e.response);
+  const loading = !view && e && !e.error && e.b64 && e.b64.length < 4_000_000;
+  if (loading) hydrate(t, e).then(() => preview.refresh());
+  return { request: t.id === activeId ? reqPane.editor.displayValue : t.text, response: view ? view.pretty : '', loading: !!loading };
+}
+
+function showTabList() {
+  preview.hide();
+  toggleTabList(listBtn, {
+    items: () => tabs.map(tabInfo),
+    open: (id) => { if (id !== activeId) activateTab(id); else showActiveTab(); reqPane.editor.focus?.(); },
+    close: closeTab,
+    groupByEndpoint,
+    changeMany: (only) => changeMany({ only }),
+    options: [
+      { label: 'Second row', title: 'Use a second row when the tabs do not fit on one', get: () => twoRows, set: setTwoRows },
+      { label: 'Preview on hover', title: 'Show what a tab holds when the mouse rests on it', get: () => hoverPreview, set: (v) => { hoverPreview = v; save('rep.tabPreview', v); } },
+    ],
+  });
+}
+
+/** Ctrl+Tab: the tab used before this one, and further back while Ctrl is held. */
+function switchRecent(dir) {
+  if (document.querySelector('.modal-overlay:not(.closing), .pal-overlay:not(.closing)')) return;
+  preview.hide();
+  closeTabList();
+  closeMenu();
+  stepTabSwitcher({
+    items: () => tabs.slice().sort((a, b) => (b.id === activeId) - (a.id === activeId) || (b.used || 0) - (a.used || 0)).map(tabInfo),
+    open: (id) => { if (id !== activeId && tabs.some((t) => t.id === id)) activateTab(id); },
+  }, dir);
+}
+
+/** While a tab is dragged, holding it at an edge of the strip brings the tabs behind it into view. */
+let edgeAt = 0;
+function dragEdge(e) {
+  if (dragId == null || Date.now() - edgeAt < 260) return;
+  const b = strip.getBoundingClientRect();
+  const d = twoRows ? (e.clientY < b.top + 8 ? -1 : e.clientY > b.bottom - 8 ? 1 : 0) : e.clientX < b.left + 30 ? -1 : e.clientX > b.right - 30 ? 1 : 0;
+  if (!d) return;
+  edgeAt = Date.now();
+  if (twoRows) strip.scrollTop += d * rowStep();
+  else strip.scrollLeft += d * 140;
+}
+
+function createTabBar() {
+  strip = h('div', { class: 'tab-strip' + (twoRows ? '' : ' one-line') });
+  const plus = h('button', { class: 'btn ghost sm icon tab-plus', title: 'New tab (Ctrl+T)', html: icon('plus'), onclick: () => newTab() });
+  listBtn = h('button', { class: 'btn ghost sm tab-list-btn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: showTabList }, iconEl('list'), h('span', { class: 'tab-list-n' }), iconEl('chevronDown'));
+  tabbar = h('div', { class: 'tabbar' }, strip, plus, h('div', { class: 'spacer' }), listBtn);
+  // dropping on empty tab-bar space ungroups the dragged tab and moves it to the end
+  tabbar.addEventListener('dragover', (e) => { if (dragId != null) { e.preventDefault(); dragEdge(e); } });
+  tabbar.addEventListener('drop', (e) => { e.preventDefault(); dropOnBar(); });
+  strip.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || !(twoRows ? strip.scrollHeight > strip.clientHeight + 2 : strip.scrollWidth > strip.clientWidth + 2)) return;
+    e.preventDefault();
+    const d = e.deltaY || e.deltaX;
+    if (twoRows) strip.scrollTop = (Math.round(strip.scrollTop / rowStep()) + Math.sign(d)) * rowStep();
+    else strip.scrollLeft += d;
+  }, { passive: false });
+  let frame = 0;
+  strip.addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; measureTabs(); }); });
+  let width = 0;
+  new ResizeObserver(() => {
+    const w = tabbar.clientWidth;
+    if (!w || w === width) return;
+    width = w;
+    showActiveTab();
+    measureTabs();
+  }).observe(tabbar);
+  preview = createTabPreview({ strip, enabled: () => hoverPreview, info: (id) => { const t = tabs.find((x) => x.id === id); return t && tabInfo(t); }, content: tabContent });
+  return tabbar;
+}
+
 function renderTabs() {
-  tabbar.textContent = '';
+  if (renaming) return;
+  const at = { left: strip.scrollLeft, top: strip.scrollTop };
+  const bar = document.createDocumentFragment();
   let i = 0;
   while (i < tabs.length) {
     const g = groupOf(tabs[i]);
@@ -506,18 +754,21 @@ function renderTabs() {
       wrap.append(groupChip(g, members));
       // a collapsed group still shows the tab you're on
       for (const m of members) if (!g.collapsed || m.id === activeId) wrap.append(tabEl(m));
-      wrap.addEventListener('dragover', (e) => { if (dragId != null) { e.preventDefault(); wrap.classList.add('drop-into'); } });
+      wrap.addEventListener('dragover', (e) => { if (dragId != null) { wrap.classList.add('drop-into'); } });
       wrap.addEventListener('dragleave', () => wrap.classList.remove('drop-into'));
       wrap.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); wrap.classList.remove('drop-into'); dropOnGroup(g.id); });
-      tabbar.append(wrap);
+      bar.append(wrap);
     } else {
-      tabbar.append(tabEl(tabs[i++]));
+      bar.append(tabEl(tabs[i++]));
     }
   }
-  tabbar.append(h('button', { class: 'btn ghost sm icon tab-plus', title: 'New tab (Ctrl+T)', html: icon('plus'), onclick: () => newTab() }));
-  // dropping on empty tab-bar space ungroups the dragged tab and moves it to the end
-  tabbar.ondragover = (e) => { if (dragId != null) e.preventDefault(); };
-  tabbar.ondrop = (e) => { e.preventDefault(); dropOnBar(); };
+  strip.replaceChildren(bar);
+  strip.scrollLeft = at.left;
+  strip.scrollTop = at.top;
+  if (inView !== activeId) showActiveTab();
+  measureTabs();
+  refreshTabList();
+  preview.refresh();
 }
 
 function dropOnTab(target) {
@@ -575,11 +826,14 @@ function syncProtocol() {
 /** Inline rename of a tab (Enter / click away saves, Escape cancels). */
 function renameTab(t, nameEl) {
   const input = h('input', { value: t.name, class: 'tab-rename', spellcheck: 'false', maxlength: '80' });
+  preview.hide();
   nameEl.replaceWith(input);
+  renaming = true;
   input.focus();
   input.select();
   let cancelled = false;
   const done = () => {
+    renaming = false;
     if (!cancelled) t.name = input.value.trim() || t.name;
     persist();
     renderTabs();
@@ -962,7 +1216,7 @@ function jump(i) {
 }
 
 export function init(root) {
-  tabbar = h('div', { class: 'tabbar' });
+  createTabBar();
   sendBtn = h('button', { class: 'btn primary send-main', title: 'Send (Ctrl+Enter)', onclick: () => send() }, iconEl('send'), h('span', {}, 'Send'));
   const sendMenuBtn = h('button', { class: 'btn primary send-caret', title: 'Group send options', onclick: (e) => openSendMenu(e.currentTarget) }, iconEl('chevronDown'));
   const sendSplit = h('div', { class: 'split-btn' }, sendBtn, sendMenuBtn);
@@ -1086,6 +1340,12 @@ export function init(root) {
   });
 }
 
+/** Leaving the page: nothing of the tab bar stays on screen. */
+export function hide() {
+  closeTabList();
+  if (preview) preview.hide();
+}
+
 export function onKey(e) {
   if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault();
@@ -1095,7 +1355,13 @@ export function onKey(e) {
   const mod = e.ctrlKey || e.metaKey;
   if (!mod) return;
   const k = e.key.toLowerCase();
-  if (k === 'f' && e.shiftKey) {
+  if (k === 'tab' && e.ctrlKey) {
+    e.preventDefault();
+    switchRecent(e.shiftKey ? -1 : 1);
+  } else if (k === 'a' && e.shiftKey) {
+    e.preventDefault();
+    showTabList();
+  } else if (k === 'f' && e.shiftKey) {
     e.preventDefault();
     follow();
   } else if (e.key === 'Enter' || (k === ' ' && !e.shiftKey)) {
@@ -1146,10 +1412,12 @@ export function paletteActions() {
     { label: 'Send request', hint: 'Ctrl+Enter', keywords: 'repeater go run', action: () => send() },
     { label: 'Follow redirect', hint: 'Ctrl+Shift+F', keywords: 'repeater location 302', action: () => follow() },
     { label: 'New Repeater tab', hint: 'Ctrl+T', action: () => newTab() },
+    { label: 'Find a Repeater tab…', hint: 'Ctrl+Shift+A', keywords: 'repeater all tabs list search switch', action: () => tabListOpen() || showTabList() },
     { label: 'Close Repeater tab', hint: 'Ctrl+W', action: () => closeTab(activeId) },
     { label: 'Previous send in this tab', hint: 'Alt+←', keywords: 'repeater back history timeline', action: () => navigate(-1) },
     { label: 'Next send in this tab', hint: 'Alt+→', keywords: 'repeater forward history timeline', action: () => navigate(1) },
     { label: 'Group tabs by endpoint', keywords: 'repeater groups organise', action: groupByEndpoint },
+    { label: 'Change many tabs… (cookie, header or host)', keywords: 'repeater bulk replace session expired token login authorization all tabs group', action: () => changeMany() },
     ...(groupOf(cur()) ? [
       { label: `Send group “${groupOf(cur()).name}” in order`, keywords: 'repeater group sequence flow run', action: () => sendInOrder(groupOf(cur())) },
       { label: `Close all tabs in group “${groupOf(cur()).name}”`, keywords: 'repeater group close', action: () => closeGroup(groupOf(cur())) },

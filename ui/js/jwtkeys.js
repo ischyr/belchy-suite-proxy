@@ -5,6 +5,8 @@ import { h, toast, modal, contextMenu, confirmDialog } from './util.js';
 import { icon, iconEl } from './icons.js';
 import { invoke } from './api.js';
 import { emit, on } from './store.js';
+import { httpSend } from './authhttp.js';
+import * as es from './emptystate.js';
 
 // ---------------------------------------------------------------------------- encoding
 
@@ -217,6 +219,95 @@ export async function signWith(k, alg, input) {
   return bytesToB64u(new Uint8Array(await crypto.subtle.sign(params, key, msg)));
 }
 
+/** Does key `k` verify this token? (public, private and symmetric keys) */
+export async function verifies(k, token) {
+  const [h0, p0, s0] = String(token).split('.');
+  let alg;
+  try { alg = JSON.parse(new TextDecoder().decode(b64uToBytes(h0))).alg || ''; } catch { return false; }
+  if (!s0) return false;
+  const input = `${h0}.${p0}`;
+  try {
+    if (/^HS(256|384|512)$/.test(alg)) return (k.type === 'password' || (k.jwk && k.jwk.kty === 'oct')) && (await signWith(k, alg, input)) === s0;
+    const j = k.jwk;
+    if (!j || (/^[RP]S/.test(alg) ? j.kty !== 'RSA' : /^ES/.test(alg) ? EC_ALG[j.crv] !== alg : /^Ed/i.test(alg) ? j.crv !== 'Ed25519' : true)) return false;
+    const params = alg.startsWith('RS') ? { name: 'RSASSA-PKCS1-v1_5' } : alg.startsWith('PS') ? { name: 'RSA-PSS', saltLength: +alg.slice(2) / 8 } : alg.startsWith('ES') ? { name: 'ECDSA', hash: HASH(alg) } : { name: 'Ed25519' };
+    return await crypto.subtle.verify(params, await importJwk(j, false, alg), b64uToBytes(s0), new TextEncoder().encode(input));
+  } catch { return false; }
+}
+
+/**
+ * What is known about the key behind a token, without sending anything:
+ * serverKeys — public keys that verify it, signKey — a saved key that can sign like it,
+ * secret — { secret, encoding } when it is one of the well-known ones.
+ */
+export async function keyFacts(token, hints = []) {
+  await loadKeys();
+  const good = [];
+  for (const k of allKeys()) if (await verifies(k, token)) good.push(k);
+  let alg = '';
+  try { alg = JSON.parse(new TextDecoder().decode(b64uToBytes(token.split('.')[0]))).alg || ''; } catch { /* unreadable */ }
+  const secret = /^HS(256|384|512)$/.test(alg) ? await invoke('jwt_crack', { token, hints }).catch(() => null) : null;
+  return { serverKeys: good.filter((k) => describe(k).pub), signKey: good.find((k) => describe(k).priv) || null, secret };
+}
+
+const sameKey = (a, b) => a && b && a.kty === b.kty && a.n === b.n && a.x === b.x && a.y === b.y && a.crv === b.crv;
+
+/**
+ * Asks the server for its public keys: the address in the token's issuer (OpenID configuration),
+ * then the usual addresses on the issuer and on `origin` (the site the token was sent to).
+ * New keys are added to the library. → { url, keys, tried } — keys is empty when none was found.
+ */
+export async function fetchServerKeys(token, origin = '') {
+  await loadKeys();
+  let iss = '';
+  try { iss = String(JSON.parse(new TextDecoder().decode(b64uToBytes(token.split('.')[1]))).iss || ''); } catch { /* no issuer */ }
+  const bases = [...new Set([iss, origin].filter((u) => /^https?:\/\//i.test(u)).flatMap((u) => { const b = u.replace(/[?#].*$/, '').replace(/\/+$/, ''); return [b, b.replace(/^(https?:\/\/[^/]+).*$/i, '$1')]; }))];
+  const tried = [];
+  const dead = new Set(); // hosts that don't answer: one failed try is enough
+  const get = async (url) => {
+    const site = url.replace(/^(https?:\/\/[^/]+).*$/i, '$1');
+    if (tried.includes(url) || dead.has(site)) return null;
+    tried.push(url);
+    let r;
+    try { r = await httpSend('GET', url); } catch { dead.add(site); return null; }
+    try { return r.status === 200 ? JSON.parse(r.body) : null; } catch { return null; }
+  };
+  const take = async (url) => {
+    const j = await get(url);
+    const list = j && Array.isArray(j.keys) ? j.keys.filter((k) => k && k.kty && k.kty !== 'oct') : [];
+    if (!list.length) return null;
+    const keys = [];
+    for (const raw of list) {
+      // keep what WebCrypto needs; a certificate chain in the key set isn't part of the key
+      const jwk = publicJwk({ ...raw, kid: raw.kid || '' });
+      if (!jwk) continue;
+      const have = allKeys().find((k) => sameKey(k.jwk, jwk));
+      if (have) { keys.push(have); continue; }
+      let kid = raw.kid || uuid();
+      while (keyByKid(kid)) kid += '-2';
+      const k = { kid, type: jwk.kty, jwk: { ...jwk, kid }, created: Date.now(), note: `from ${url}` };
+      await putKey(k);
+      keys.push(k);
+    }
+    return keys.length ? { url, keys, tried } : null;
+  };
+  const ask = async (list) => {
+    for (const b of list) {
+      for (const path of ['/.well-known/openid-configuration', '/.well-known/oauth-authorization-server']) {
+        const conf = await get(b + path);
+        if (conf && /^https?:\/\//i.test(conf.jwks_uri || '')) { const r = await take(conf.jwks_uri); if (r) return r; }
+      }
+      for (const path of ['/.well-known/jwks.json', '/jwks.json', '/oauth/jwks', '/jwks']) { const r = await take(b + path); if (r) return r; }
+    }
+    return null;
+  };
+  // the issuer and the site at the same time: an issuer that can't be reached must not hold up the rest
+  const mine = bases.filter((b) => iss && b.startsWith(iss.replace(/^(https?:\/\/[^/]+).*$/i, '$1')));
+  const jobs = [ask(mine), ask(bases.filter((b) => !mine.includes(b)))];
+  const first = await Promise.any(jobs.map((j) => j.then((r) => r || Promise.reject(new Error('none'))))).catch(() => null);
+  return first || { url: '', keys: [], tried };
+}
+
 // ---------------------------------------------------------------------------- dialogs
 
 const TYPES = {
@@ -361,27 +452,32 @@ async function copy(text, what) {
 export function createKeysView() {
   const tbody = h('div', { class: 'jk-rows' });
   const count = h('span', { class: 'tag' });
+  const find = h('input', { class: 'input sm jk-find', placeholder: 'Filter id, type or note', spellcheck: 'false' });
+  find.addEventListener('input', () => render());
   const btn = (label, fn) => h('button', { class: 'btn sm', onclick: fn }, iconEl('plus'), label);
-  const head = h('div', { class: 'jk-row-h' }, ['ID', 'Type', 'Public key', 'Private key', 'Signing', 'Verification', 'Encryption', 'Decryption'].map((c) => h('span', {}, c)));
+  const head = h('div', { class: 'jk-row-h' }, ['ID', 'Type', 'Where from', 'Public key', 'Private key', 'Signing', 'Verification', 'Encryption', 'Decryption'].map((c) => h('span', {}, c)));
   const el = h('div', { class: 'card jk-card' },
-    h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Keys'), count, h('div', { class: 'spacer' }),
+    h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Keys'), count, find, h('div', { class: 'spacer' }),
       btn('Symmetric key', () => keyDialog('oct')), btn('RSA key', () => keyDialog('RSA')), btn('EC key', () => keyDialog('EC')),
       btn('OKP', () => keyDialog('OKP')), btn('Password', () => keyDialog('password')),
       h('button', { class: 'btn ghost sm', onclick: importDialog }, iconEl('upload'), 'Import…')),
     h('div', { class: 'jk-table' }, head, tbody));
   const yes = (v) => h('span', { class: v ? 'jk-yes' : 'jk-no' }, v ? '✓' : '—');
   function render() {
-    const keys = allKeys();
-    count.textContent = String(keys.length);
+    const all = allKeys();
+    const words = find.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const keys = all.filter((k) => { const t = `${k.kid} ${describe(k).label} ${k.note || ''}`.toLowerCase(); return words.every((w) => t.includes(w)); });
+    count.textContent = keys.length === all.length ? String(all.length) : `${keys.length} of ${all.length}`;
+    find.hidden = !all.length;
     tbody.textContent = '';
     if (!keys.length) {
-      tbody.append(h('div', { class: 'jk-empty' }, 'No keys yet. Create one with the buttons above, or import a JWK / PEM. Keys are kept for every project.'));
+      tbody.append(es.note(all.length ? es.noMatch() : es.idle('No keys yet', 'Create one with the buttons above, or import a JWK or PEM file. Keys are kept for every project.', 'key')));
       return;
     }
     for (const k of keys) {
       const d = describe(k);
       const row = h('div', { class: 'jk-row-d', title: 'Double-click to edit · right-click for more' },
-        h('span', { class: 'mono jk-kid' }, k.kid), h('span', {}, d.label), yes(d.pub), yes(d.priv), yes(d.sign.length), yes(d.verify), yes(d.encrypt), yes(d.decrypt));
+        h('span', { class: 'mono jk-kid' }, k.kid), h('span', {}, d.label), h('span', { class: 'faint jk-note-cell', title: k.note || '' }, k.note || '—'), yes(d.pub), yes(d.priv), yes(d.sign.length), yes(d.verify), yes(d.encrypt), yes(d.decrypt));
       row.addEventListener('dblclick', () => keyDialog(k.type === 'password' ? 'password' : k.jwk.kty, k));
       row.addEventListener('contextmenu', (e) => {
         e.preventDefault();

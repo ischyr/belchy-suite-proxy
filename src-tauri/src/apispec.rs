@@ -88,6 +88,14 @@ fn segment_kind(s: &str) -> Option<&'static str> {
     }
     let has_digit = s.bytes().any(|c| c.is_ascii_digit());
     let has_alpha = s.bytes().any(|c| c.is_ascii_alphabetic());
+    // with a short prefix: cus_NffrFeUfNV2Hib, o_7d79d4a5c9, INV-100234
+    if let Some((p, t)) = s.split_once(['_', '-']) {
+        let digits = t.bytes().filter(u8::is_ascii_digit).count();
+        let mixed = s.as_bytes()[p.len()] == b'_' && t.len() >= 8 && digits > 0 && digits < t.len();
+        if (1..=8).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_alphabetic()) && t.bytes().all(|c| c.is_ascii_alphanumeric()) && (mixed || digits == t.len() && digits >= 5) {
+            return Some("prefixed");
+        }
+    }
     if s.len() >= 20 && has_digit && has_alpha && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
         return Some("token");
     }
@@ -290,6 +298,13 @@ impl Schema {
     }
 }
 
+/// The schema of one example value.
+pub fn infer(v: &Value) -> Value {
+    let mut s = Schema::default();
+    s.add(v, 0);
+    s.to_json()
+}
+
 /// Masks secrets in an example: values of password / token / secret / key / session fields.
 fn redact(v: &Value) -> Value {
     fn sensitive(k: &str) -> bool {
@@ -424,6 +439,7 @@ pub fn build(eng: &Engine, opts: &SpecOptions) -> SpecResult {
     summaries.retain(|s| {
         s.state == EntryState::Done
             && s.status.is_some()
+            && !crate::apisend::is_probe(&s.comment)
             && !matches!(s.method.to_ascii_uppercase().as_str(), "OPTIONS" | "CONNECT" | "HEAD" | "TRACE")
             && !STATIC_EXT.contains(&s.ext.to_ascii_lowercase().as_str())
             && (if wanted.is_empty() { !opts.in_scope_only || eng.in_scope(&s.host) } else { wanted.contains(&s.host.to_ascii_lowercase()) })
@@ -712,6 +728,11 @@ mod tests {
         assert_eq!(template("/api/categories/7").0, "/api/categories/{categoryId}");
         assert_eq!(template("/files/3f2504e0-4f89-11d3-9a0c-0305e82c3301").0, "/files/{fileId}");
         assert_eq!(template("/blog/2024-01-31/hello-world").0, "/blog/{blogDate}/hello-world");
+        assert_eq!(template("/customers/cus_NffrFeUfNV2Hib/invoices/INV-100234").0, "/customers/{customerId}/invoices/{invoiceId}");
+        assert_eq!(template("/orders/o_7d79d4a5c9").0, "/orders/{orderId}");
+        for same in ["/docs/win_x86", "/blog/news-2024", "/reports/report_2024q1", "/api/sign-in", "/a/user_settings"] {
+            assert_eq!(template(same).0, same);
+        }
         assert_eq!(template("/v1/42/42").0, "/v1/{id}/{id2}");
         assert_eq!(template("/").0, "/");
         assert_eq!(template("/products/blue-shirt").0, "/products/blue-shirt"); // slugs stay literal

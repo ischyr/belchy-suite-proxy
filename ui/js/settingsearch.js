@@ -13,7 +13,7 @@ const ALSO = [
   [/text size/i, 'font zoom bigger smaller larger readable'],
   [/throttle/i, 'rate limit speed slow delay requests per second rps waf'],
   [/ca certificate/i, 'https tls ssl root trust install export mitm'],
-  [/client certificates/i, 'mtls smartcard smart card usb token pkcs11 pkcs12 p12 pfx pin safenet'],
+  [/client certificates/i, 'mtls mutual tls smartcard smart card usb token yubikey pkcs11 pkcs12 p12 pfx pem pin puk safenet opensc check test expired protected key windows store log out'],
   [/windows authentication/i, 'ntlm kerberos negotiate domain iwa sso'],
   [/upstream prox/i, 'socks socks5 corporate proxy chain tor jump'],
   [/out-of-band/i, 'collaborator interactsh callback dns blind ssrf oob oast'],
@@ -35,7 +35,8 @@ const ALSO = [
 
 /** Settings that live on other pages. */
 const ELSEWHERE = [
-  ['AI provider, model and API key', 'Assistant', 'openai deepseek ollama llm key temperature', () => emit('navigate', 'assistant')],
+  ['AI provider, model and API key', 'Assistant', 'openai deepseek ollama llm key temperature', () => { emit('navigate', 'assistant'); emit('assistant:panel', 'setup'); }],
+  ['AI usage, prices and budget', 'Assistant', 'tokens cost dollars limit spend', () => { emit('navigate', 'assistant'); emit('assistant:panel', 'usage'); }],
   ['AI privacy', 'Assistant', 'preview never send local models only mask', () => emit('ai-privacy:open')],
   ['Scope rules', 'Scope', 'include exclude hosts target', () => emit('navigate', 'scope')],
   ['Passive and active checks', 'Checks', 'scanner rules yaml enable disable', () => emit('navigate', 'checks')],

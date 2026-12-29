@@ -192,7 +192,7 @@ pub async fn ensure_unlocked(id: &crate::upstream::Identity) -> anyhow::Result<(
     if u.unlocked() {
         return Ok(()); // someone else logged it in while we waited
     }
-    if let Some(app) = APP.get() {
+    if let Some(app) = APP.get().filter(|_| u.on_token()) {
         let _ = app.emit("token:pin", u.label());
     }
     let label = u.label();

@@ -130,6 +130,18 @@ impl AiConfig {
         (provider, p)
     }
 
+    /// The price of a model as the settings stand: set, free (local), or unknown.
+    pub fn price_for(&self, model: &str) -> Option<crate::aiuse::Price> {
+        self.prices.get(model).copied().or_else(|| {
+            crate::aiuse::JOBS.iter().filter_map(|j| self.job_route(j)).find(|(_, p)| p.model == model).and_then(|(prov, p)| crate::aiuse::price_of(&self.prices, &prov, &p.base_url, model))
+        })
+    }
+
+    fn job_route(&self, key: &str) -> Option<(String, Profile)> {
+        use crate::aiuse::Job;
+        [Job::Chat, Job::Passive, Job::Agent].into_iter().find(|j| j.key() == key).map(|j| self.for_job(j))
+    }
+
     fn profile(&self, provider: &str) -> Profile {
         let def = preset(provider);
         let mut p = self.profiles.get(provider).cloned().unwrap_or_else(|| def.clone());
@@ -221,6 +233,18 @@ struct Run {
     approvals: Mutex<HashMap<String, oneshot::Sender<String>>>,
     approve_all: AtomicBool,
     requests: AtomicU32,
+    spent: Mutex<Spent>,
+}
+
+/// What one run used.
+#[derive(Clone, Default, Serialize)]
+pub struct Spent {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    /// None: the model has no price
+    pub cost: Option<f64>,
+    pub estimated: bool,
 }
 
 impl Assistant {
@@ -870,7 +894,7 @@ impl Ai {
         let cfg = eng.assistant.config();
         let (provider, profile) = cfg.for_job(job);
         if profile.model.trim().is_empty() {
-            let where_ = if job == crate::aiuse::Job::Chat { "the Assistant settings" } else { "Assistant › Model routing" };
+            let where_ = if job == crate::aiuse::Job::Chat { "Assistant › Setup" } else { "Assistant › Setup › Model routing" };
             bail!("No AI model set for {} jobs — pick one in {where_}.", job.key());
         }
         let api = ApiBase::parse(&profile.base_url)?;
@@ -923,6 +947,7 @@ pub struct RunResult {
     pub error: Option<String>,
     pub stopped: bool,
     pub requests: u32,
+    pub spent: Spent,
 }
 
 pub async fn run(eng: Arc<Engine>, run_id: u64, history: Vec<Value>, mode: Mode) -> RunResult {
@@ -931,6 +956,7 @@ pub async fn run(eng: Arc<Engine>, run_id: u64, history: Vec<Value>, mode: Mode)
         approvals: Mutex::new(HashMap::new()),
         approve_all: AtomicBool::new(false),
         requests: AtomicU32::new(0),
+        spent: Mutex::default(),
     });
     eng.assistant.runs.lock().insert(run_id, run.clone());
     let _unregister = Unregister(&eng.assistant, run_id);
@@ -958,7 +984,8 @@ pub async fn run(eng: Arc<Engine>, run_id: u64, history: Vec<Value>, mode: Mode)
     if let Some(j) = job {
         j.end(stopped, error.clone());
     }
-    RunResult { messages: out, error, stopped, requests: run.requests.load(Ordering::SeqCst) }
+    let spent = run.spent.lock().clone();
+    RunResult { messages: out, error, stopped, requests: run.requests.load(Ordering::SeqCst), spent }
 }
 
 async fn agent_loop(eng: &Arc<Engine>, run: &Run, ev: &Events, cfg: &AiConfig, mode: Mode, history: &[Value], out: &mut Vec<Value>) -> Result<()> {
@@ -1000,6 +1027,15 @@ async fn agent_loop(eng: &Arc<Engine>, run: &Run, ev: &Events, cfg: &AiConfig, m
             }
         };
         step += 1;
+        if let Some(t) = turn.usage {
+            let mut s = run.spent.lock();
+            s.model = ai.model().to_string();
+            s.input += t.input;
+            s.output += t.output;
+            s.estimated |= t.estimated;
+            s.cost = ai.cost(t).map(|c| c + s.cost.unwrap_or(0.0));
+        }
+        ev.emit("step", json!({ "step": step, "max": cfg.max_steps.max(1) }));
         let mut msg = json!({ "role": "assistant", "content": turn.content });
         if !turn.reasoning.is_empty() {
             msg["_reasoning"] = json!(turn.reasoning);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Belchy Proxy",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Send Firefox through Belchy (or any HTTP / SOCKS proxy): all traffic, by URL patterns or Belchy's scope, per container, with a request log and one-click CA trust.",
   "author": "Belchy",
   "icons": {

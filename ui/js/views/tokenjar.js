@@ -2,15 +2,15 @@
 // decoded and de-duplicated. Cookies show their security flags (HttpOnly, Secure, SameSite, Path,
 // expiry) with the common misconfigurations called out; JWTs are decoded inline. Each entry keeps
 // a "set by" / "used in" backlink to the exact requests, which open in the message pane below.
-import { h, split, debounce, copyText, toast, esc, contextMenu } from '../util.js';
+import { h, split, debounce, copyText, toast, esc, contextMenu, toEditorText } from '../util.js';
 import * as es from '../emptystate.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
 import { emit } from '../store.js';
 import { VTable } from '../vtable.js';
 import { createMessagePane } from '../editor.js';
-import { decodeJwt, renderDecoded } from '../tokens.js';
-import { saveText } from '../actions.js';
+import { analyseJwt, renderDecoded } from '../tokens.js';
+import { saveText, sendRequestToJwtTest } from '../actions.js';
 
 let root, cookieTable, tokenTable, cookieWrap, tokenWrap, filterIn, countEl, issuesOnly;
 let detailEl, pane;
@@ -34,47 +34,6 @@ function filteredCookies() {
 function filteredTokens() {
   const f = filterIn.value.trim().toLowerCase();
   return jar.tokens.filter((t) => (!issuesOnly.checked || t.risks.length) && matches(`${t.kind} ${t.host} ${t.source} ${t.value} ${t.alg} ${t.basic_user} ${t.state.text} ${t.risks.join(' ')}`, f));
-}
-
-// ---- JWT analysis (client-side: expiry is relative to *now*, so it is computed at render) ----
-
-function relTime(sec) {
-  const a = Math.abs(sec);
-  const u = a < 90 ? `${Math.round(a)}s` : a < 5400 ? `${Math.round(a / 60)}m` : a < 172800 ? `${Math.round(a / 3600)}h` : `${Math.round(a / 86400)}d`;
-  return u;
-}
-
-/**
- * Expiry state + weaknesses of a JWT: `state` {key, text} drives the Expiry column; `risks` is a
- * list of short findings (alg none, HMAC, no exp, long lifetime, key-location headers, …).
- */
-export function analyseJwt(value, nowSec = Date.now() / 1000) {
-  const d = decodeJwt(value);
-  const risks = [];
-  if (!d || !d.header || !d.payload) return { state: { key: 'na', text: '' }, risks, lifetime: null };
-  const hd = d.header;
-  const p = d.payload;
-  const alg = String(hd.alg || '');
-  if (!alg || /^none$/i.test(alg)) risks.push('alg "none" — unsigned token');
-  else if (/^HS/i.test(alg)) risks.push(`${alg} (shared secret) — try a weak-secret brute force`);
-  if (!d.signature && !/^none$/i.test(alg)) risks.push('empty signature');
-  for (const k of ['jku', 'x5u', 'jwk']) if (hd[k] != null) risks.push(`"${k}" header — key location an attacker may control`);
-  if (hd.kid != null && /[./\\'"]|\s/.test(String(hd.kid))) risks.push('"kid" contains path / quote characters — injection surface');
-  let state;
-  let lifetime = null;
-  if (typeof p.exp !== 'number') {
-    state = { key: 'noexp', text: 'no exp' };
-    risks.push('no "exp" — the token never expires');
-  } else {
-    const left = p.exp - nowSec;
-    state = left < 0 ? { key: 'expired', text: `expired ${relTime(left)} ago` } : { key: left < 600 ? 'soon' : 'valid', text: `valid ${relTime(left)}` };
-    if (typeof p.iat === 'number') {
-      lifetime = p.exp - p.iat;
-      if (lifetime > 86400 * 7) risks.push(`long lifetime (${relTime(lifetime)})`);
-    }
-  }
-  if (typeof p.nbf === 'number' && p.nbf > nowSec + 60) risks.push('"nbf" is in the future');
-  return { state, risks, lifetime };
 }
 
 /** The header line this token travels in, ready to paste into a request. */
@@ -167,11 +126,21 @@ function valueRow(value) {
     h('button', { class: 'btn ghost sm', title: 'Copy value', onclick: () => { copyText(value); toast('Copied', 'ok', 1000); } }, iconEl('copy')));
 }
 
-function jwtBlock(value) {
+/** Loads the newest request that carries this token into the JWT test. */
+async function testJwt(value, ids) {
+  for (const id of [...(ids || [])].sort((a, b) => b - a).slice(0, 20)) {
+    const e = await invoke('history_get', { id }).catch(() => null);
+    if (e && toEditorText(e.request.raw).includes(value)) return sendRequestToJwtTest(e.target, e.request.raw, value);
+  }
+  toast('No request in History sends this token yet. Use it once, then test it.', 'warn', 5000);
+}
+
+function jwtBlock(value, ids) {
   const box = h('div', { class: 'tj-jwt' });
   renderDecoded(box, value, {
     title: 'Decoded JWT',
-    actions: [h('button', { class: 'btn sm', title: 'Open in the JWT editor to re-sign / attack', onclick: () => { emit('navigate', 'jwt'); emit('send:jwt', value); } }, iconEl('jwt'), 'JWT editor')],
+    actions: [h('button', { class: 'btn sm', title: 'Open in the JWT editor to re-sign / attack', onclick: () => { emit('navigate', 'jwt'); emit('send:jwt', value); } }, iconEl('jwt'), 'JWT editor'),
+      h('button', { class: 'btn sm', title: 'Send changed copies of this token to the server and see which ones it accepts', onclick: () => testJwt(value, ids) }, iconEl('play'), 'Test on the server')],
   });
   return box;
 }
@@ -224,7 +193,7 @@ function renderCookieDetail(c) {
       ...c.issues.map((i) => h('div', { class: 'tj-issue' }, i))));
   }
 
-  if (c.jwt) detailEl.append(jwtBlock(c.value));
+  if (c.jwt) detailEl.append(jwtBlock(c.value, c.sent_in));
 
   detailEl.append(
     h('div', { class: 'tj-refs' },
@@ -258,7 +227,7 @@ function renderTokenDetail(t) {
       h('div', { class: 'tj-note' }, 'HTTP Basic — the password is in the same base64 blob; decode it in the Decoder.')));
   }
 
-  if (t.jwt) detailEl.append(jwtBlock(t.value));
+  if (t.jwt) detailEl.append(jwtBlock(t.value, t.used_in));
   else if (t.kind === 'bearer') detailEl.append(h('div', { class: 'tj-note' }, 'Opaque bearer token (not a JWT).'));
 
   detailEl.append(h('div', { class: 'tj-refs' },

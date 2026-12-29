@@ -34,7 +34,7 @@ const MAX_EXAMPLES: usize = 12;
 const MAX_PAGE_REFS: usize = 8;
 const STATIC_EXT: &[&str] = &["css", "js", "mjs", "png", "jpg", "jpeg", "gif", "svg", "ico", "woff", "woff2", "ttf", "otf", "eot", "map", "webp", "avif", "mp4", "webm", "mp3"];
 /// query parameters and fields whose value chooses what happens: `?page=admin`, `action=delete`
-const ROUTES: &[&str] = &["action", "act", "do", "op", "cmd", "command", "task", "page", "p", "view", "module", "mod", "controller", "c", "route", "r", "section", "tab", "method", "_method", "func", "function", "step", "mode", "form", "form_id", "event", "option"];
+pub(crate) const ROUTES: &[&str] = &["action", "act", "do", "op", "cmd", "command", "task", "page", "p", "view", "module", "mod", "controller", "c", "route", "r", "section", "tab", "method", "_method", "func", "function", "step", "mode", "form", "form_id", "event", "option"];
 /// parameters that never change what a link opens
 const NOISE: &[&str] = &["_", "fbclid", "gclid", "msclkid", "yclid", "mc_cid", "mc_eid", "phpsessid", "jsessionid", "sid"];
 

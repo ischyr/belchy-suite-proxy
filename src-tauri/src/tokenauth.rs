@@ -32,6 +32,9 @@ pub struct TokenCert {
     /// true when this is an RSA token without PSS support, so it must use TLS 1.2
     #[serde(default)]
     pub tls12: bool,
+    /// meant for logging in to servers (extended key usage)
+    #[serde(default)]
+    pub client_auth: bool,
 }
 
 /// Encode a raw ECDSA signature (r‖s, fixed width) as the DER the TLS layer expects.
@@ -68,21 +71,149 @@ fn unlocked() -> &'static Mutex<HashMap<String, crate::upstream::Identity>> {
     U.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The live PKCS#11 identity for a client-cert rule, if it has been unlocked this session.
-pub fn pkcs11_unlocked(id: &str) -> Option<crate::upstream::Identity> {
-    unlocked().lock().unwrap().get(id).cloned()
+/// One logon serves every rule that uses the same key.
+fn key_name(module: &str, token: &str, key_id: &str) -> String {
+    format!("{module}|{token}|{key_id}")
+}
+
+/// The live PKCS#11 identity for a client-cert rule, if its token was unlocked this session.
+pub fn pkcs11_unlocked(r: &crate::upstream::ClientCertRule) -> Option<crate::upstream::Identity> {
+    let mut id = unlocked().lock().unwrap().get(&key_name(&r.module, &r.token, &r.key_id)).cloned()?;
+    id.id = r.id.clone();
+    Some(id)
+}
+
+/// One token as the module sees it, read without a login.
+#[derive(serde::Serialize, Debug, Clone, Default)]
+pub struct TokenSlot {
+    pub label: String,
+    pub maker: String,
+    pub model: String,
+    /// Serial number: how the token is found again later.
+    pub serial: String,
+    /// ok · low (a wrong PIN was entered) · final (one try left) · locked · unset
+    pub pin: String,
+    /// The PIN is typed on the reader's own keypad.
+    pub keypad: bool,
+    pub pin_min: usize,
+    pub pin_max: usize,
+    /// Certificates that can be read without the PIN.
+    pub certs: Vec<TokenCert>,
+}
+
+/// The tokens a PKCS#11 module sees, with the state of their PIN. No login.
+pub fn slots_pkcs11(module: &str) -> anyhow::Result<Vec<TokenSlot>> {
+    p11::slots(module)
 }
 
 /// List the certificates (with a matching private key) on a PKCS#11 token.
-pub fn list_pkcs11(module: &str, pin: &str) -> anyhow::Result<Vec<TokenCert>> {
-    p11::list(module, pin)
+pub fn list_pkcs11(module: &str, token: &str, pin: &str, last_try: bool) -> anyhow::Result<Vec<TokenCert>> {
+    p11::list(module, token, pin, last_try)
 }
 
-/// Unlock a PKCS#11 identity with its PIN and remember it for `rule_id` for this session.
-pub fn unlock_pkcs11(rule_id: &str, module: &str, key_id_hex: &str, pin: &str) -> anyhow::Result<TokenCert> {
-    let (id, info) = p11::load(rule_id, module, key_id_hex, pin)?;
-    unlocked().lock().unwrap().insert(rule_id.to_string(), id);
+/// Unlock a PKCS#11 key with the token's PIN and remember it for this session.
+pub fn unlock_pkcs11(module: &str, token: &str, key_id_hex: &str, pin: &str, last_try: bool) -> anyhow::Result<TokenCert> {
+    let (id, info) = p11::load("p11", module, token, key_id_hex, pin, last_try)?;
+    unlocked().lock().unwrap().insert(key_name(module, token, key_id_hex), id);
     Ok(info)
+}
+
+/// Forgets the PIN and logs the token out. The next use asks for the PIN again.
+pub fn logout_pkcs11(module: &str, token: &str) {
+    unlocked().lock().unwrap().retain(|k, _| !k.starts_with(&format!("{module}|{token}|")));
+    p11::logout(module, token);
+}
+
+/// Closes the key of a Windows certificate, so the token has to be logged in again.
+pub fn logout_windows(thumbprint: &str) {
+    #[cfg(windows)]
+    cng::cache().lock().unwrap().remove(&thumbprint.to_ascii_lowercase());
+    #[cfg(not(windows))]
+    let _ = thumbprint;
+}
+
+/// Where the makers of tokens install their PKCS#11 module: (name, path under a base folder).
+#[cfg(windows)]
+const MODULES: &[(&str, &str)] = &[
+    ("SafeNet / Thales eToken", r"%SystemRoot%\System32\eTPKCS11.dll"),
+    ("SafeNet / Thales eToken", r"%SystemRoot%\System32\eToken.dll"),
+    ("Thales IDPrime", r"%SystemRoot%\System32\IDPrimePKCS1164.dll"),
+    ("Gemalto Classic Client", r"%ProgramFiles%\Gemalto\Classic Client\BIN\gclib.dll"),
+    ("Gemalto IDGo 800", r"%ProgramFiles%\Gemalto\IDGo 800 PKCS#11\IDPrimePKCS1164.dll"),
+    ("OpenSC", r"%ProgramFiles%\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll"),
+    ("OpenSC", r"%SystemRoot%\System32\opensc-pkcs11.dll"),
+    ("YubiKey (PIV)", r"%ProgramFiles%\Yubico\Yubico PIV Tool\bin\libykcs11.dll"),
+    ("Bit4id", r"%SystemRoot%\System32\bit4xpki.dll"),
+    ("Bit4id", r"%SystemRoot%\System32\bit4ipki.dll"),
+    ("Bit4id", r"%SystemRoot%\System32\bit4opki.dll"),
+    ("SafeSign (A.E.T.)", r"%SystemRoot%\System32\aetpkss1.dll"),
+    ("Oberthur / IDEMIA", r"%SystemRoot%\System32\OcsCryptoki.dll"),
+    ("Oberthur / IDEMIA", r"%SystemRoot%\System32\OcsPKCS11Wrapper.dll"),
+    ("Feitian ePass2003", r"%SystemRoot%\System32\eps2003csp11.dll"),
+    ("Feitian ePass3003", r"%SystemRoot%\System32\ShuttleCsp11_3003.dll"),
+    ("ActivIdentity / HID", r"%SystemRoot%\System32\acpkcs211.dll"),
+    ("Charismathics", r"%SystemRoot%\System32\cmP11_64.dll"),
+    ("CardOS (Atos)", r"%SystemRoot%\System32\CardOS_PKCS11.dll"),
+    ("CardOS (Atos)", r"%SystemRoot%\System32\siecap11.dll"),
+    ("Nitrokey / SmartCard-HSM", r"%SystemRoot%\System32\sc-hsm-pkcs11.dll"),
+    ("Belgian eID", r"%SystemRoot%\System32\beidpkcs11.dll"),
+    ("SoftHSM", r"C:\SoftHSM2\lib\softhsm2-x64.dll"),
+];
+#[cfg(not(windows))]
+const MODULES: &[(&str, &str)] = &[
+    ("SafeNet / Thales eToken", "/usr/lib/libeTPkcs11.so"),
+    ("SafeNet / Thales eToken", "/usr/lib/libeToken.so"),
+    ("SafeNet / Thales eToken", "/usr/lib64/libeTPkcs11.so"),
+    ("Thales IDPrime", "/usr/lib/libIDPrimePKCS11.so"),
+    ("OpenSC", "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"),
+    ("OpenSC", "/usr/lib/aarch64-linux-gnu/opensc-pkcs11.so"),
+    ("OpenSC", "/usr/lib64/opensc-pkcs11.so"),
+    ("OpenSC", "/usr/lib/opensc-pkcs11.so"),
+    ("OpenSC", "/usr/lib64/pkcs11/opensc-pkcs11.so"),
+    ("YubiKey (PIV)", "/usr/lib/x86_64-linux-gnu/libykcs11.so"),
+    ("YubiKey (PIV)", "/usr/lib/x86_64-linux-gnu/libykcs11.so.2"),
+    ("YubiKey (PIV)", "/usr/lib64/libykcs11.so"),
+    ("Bit4id", "/usr/lib/bit4id/libbit4xpki.so"),
+    ("Bit4id", "/usr/lib/libbit4xpki.so"),
+    ("SafeSign (A.E.T.)", "/usr/lib/libaetpkss.so"),
+    ("SafeSign (A.E.T.)", "/usr/lib/libaetpkss.so.3"),
+    ("Oberthur / IDEMIA", "/usr/lib/libOcsCryptoki.so"),
+    ("Feitian ePass2003", "/usr/lib/libcastle.so.1.0.0"),
+    ("Nitrokey / SmartCard-HSM", "/usr/lib/libsc-hsm-pkcs11.so"),
+    ("Belgian eID", "/usr/lib/x86_64-linux-gnu/libbeidpkcs11.so.0"),
+    ("SoftHSM", "/usr/lib/softhsm/libsofthsm2.so"),
+    ("SoftHSM", "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so"),
+    ("SoftHSM", "/usr/lib64/pkcs11/libsofthsm2.so"),
+    ("All tokens of this system (p11-kit)", "/usr/lib/x86_64-linux-gnu/p11-kit-proxy.so"),
+    ("All tokens of this system (p11-kit)", "/usr/lib64/p11-kit-proxy.so"),
+];
+
+#[derive(serde::Serialize, Debug, Clone)]
+pub struct Module {
+    pub name: String,
+    pub path: String,
+}
+
+/// The PKCS#11 modules installed in the usual places. Only looks for the files: loading a module
+/// runs its maker's code, so that waits until the user picks one.
+pub fn installed_modules() -> Vec<Module> {
+    let expand = |p: &str| -> String {
+        let mut p = p.to_string();
+        for (k, d) in [("SystemRoot", r"C:\Windows"), ("ProgramFiles", r"C:\Program Files")] {
+            let tag = format!("%{k}%");
+            if p.contains(&tag) {
+                p = p.replace(&tag, &std::env::var(k).unwrap_or_else(|_| d.to_string()));
+            }
+        }
+        p
+    };
+    let mut seen = std::collections::HashSet::new();
+    MODULES
+        .iter()
+        .map(|(name, p)| Module { name: name.to_string(), path: expand(p) })
+        .filter(|m| std::path::Path::new(&m.path).is_file())
+        .filter(|m| seen.insert(std::fs::canonicalize(&m.path).unwrap_or_else(|_| m.path.clone().into())))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------- token logon (shared)
@@ -94,6 +225,10 @@ pub trait TokenUnlock: Send + Sync {
     /// Log the token in by making one signature: the token's own PIN dialog (e.g. SafeNet "Token
     /// Logon") appears. Blocking — run it off the async workers.
     fn unlock_blocking(&self) -> anyhow::Result<()>;
+    /// On a device that asks for a PIN (not a key Windows keeps on the disk or in the TPM).
+    fn on_token(&self) -> bool {
+        true
+    }
     /// What to call it in "enter the PIN for …" messages (the certificate's subject).
     fn label(&self) -> String;
 }
@@ -232,7 +367,16 @@ mod cng {
         thumb: String,
         label: String,
         unlocked: AtomicBool,
+        /// Windows itself keeps the key (disk or TPM): no PIN
+        software: bool,
     }
+
+    /// Key providers of Windows that need no PIN. Smart cards and Windows Hello do.
+    fn is_software(provider: &str) -> bool {
+        let p = provider.to_ascii_lowercase();
+        p.starts_with("microsoft") && !p.contains("smart card") && !p.contains("passport")
+    }
+
     impl Drop for Inner {
         fn drop(&mut self) {
             let h = *self.handle.lock().unwrap();
@@ -340,6 +484,9 @@ mod cng {
                     Err(anyhow::anyhow!("{e}"))
                 }
             }
+        }
+        fn on_token(&self) -> bool {
+            !self.software
         }
         fn label(&self) -> String {
             self.label.clone()
@@ -554,6 +701,7 @@ mod cng {
                     serial: f.serial,
                     store: provider,
                     tls12: false,
+                    client_auth: crate::certs::details(&der).map_or(true, |d| d.client_auth),
                 });
             })?;
         }
@@ -582,6 +730,7 @@ mod cng {
             }
             let der = cert_der(ctx);
             let chain = chain_of(ctx, der.clone());
+            let software = key_provider(ctx).is_some_and(|p| is_software(&p));
             let key = acquire_key(ctx);
             CertFreeCertificateContext(ctx);
             CertCloseStore(store, 0);
@@ -589,7 +738,7 @@ mod cng {
                 bail!("could not open the certificate's private key — is the token plugged in?");
             };
             let label = crate::upstream::x509_fields(&der).map(|f| f.subject).unwrap_or_default();
-            let inner = Arc::new(Inner { handle: Mutex::new(handle), rsa, bits, thumb: thumbprint_hex.to_ascii_lowercase(), label, unlocked: AtomicBool::new(false) });
+            let inner = Arc::new(Inner { handle: Mutex::new(handle), rsa, bits, thumb: thumbprint_hex.to_ascii_lowercase(), label, unlocked: AtomicBool::new(false), software });
             let signing: Arc<dyn SigningKey> = Arc::new(CngKey(inner.clone()));
             let ck = certified_key(chain.clone(), signing);
             Ok(Identity { id: id.to_string(), chain, ck, kind: "windows", force_tls12: false, unlock: Some(inner), thumbprint: Some(thumbprint_hex.to_ascii_lowercase()), late_cert: false })
@@ -621,24 +770,104 @@ mod p11 {
         (0..s.len()).step_by(2).filter_map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
     }
 
-    fn open(module: &str) -> Result<Pkcs11> {
-        let p = Pkcs11::new(module).with_context(|| format!("could not load the PKCS#11 module {module}"))?;
-        p.initialize(CInitializeArgs::OsThreads).context("PKCS#11 initialize failed")?;
+    /// A module is loaded once and stays loaded: it can only be initialised once per program, and
+    /// closing it would log out every certificate that is in use.
+    fn open(module: &str) -> Result<Arc<Pkcs11>> {
+        static OPEN: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Arc<Pkcs11>>>> = std::sync::OnceLock::new();
+        let mut m = OPEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(p) = m.get(module) {
+            return Ok(p.clone());
+        }
+        // the library panics on a file that loads but has no PKCS#11 functions
+        let loaded = std::panic::catch_unwind(|| -> Result<Pkcs11> {
+            let p = Pkcs11::new(module).with_context(|| format!("could not load the PKCS#11 module {module}"))?;
+            p.initialize(CInitializeArgs::OsThreads).context("PKCS#11 initialize failed")?;
+            Ok(p)
+        });
+        let p = loaded.unwrap_or_else(|_| Err(anyhow!("this file is not a PKCS#11 module")))?;
+        let p = Arc::new(p);
+        m.insert(module.to_string(), p.clone());
         Ok(p)
     }
 
-    /// Log the session in; a token already logged in by another session is fine.
-    fn login_ok(session: &cryptoki::session::Session, pin: &str) -> Result<()> {
-        match session.login(UserType::User, Some(&AuthPin::new(pin.to_string()))) {
-            Ok(()) => Ok(()),
-            Err(e) if e.to_string().to_lowercase().contains("already logged") => Ok(()),
-            Err(e) => bail!("token login failed (wrong PIN?): {e}"),
+    fn pin_state(t: &cryptoki::slot::TokenInfo) -> &'static str {
+        if t.user_pin_locked() {
+            "locked"
+        } else if !t.user_pin_initialized() {
+            "unset"
+        } else if t.user_pin_final_try() {
+            "final"
+        } else if t.user_pin_count_low() {
+            "low"
+        } else {
+            "ok"
         }
     }
 
-    /// The first slot that has a token present.
-    fn first_slot(p: &Pkcs11) -> Result<Slot> {
-        p.get_slots_with_token()?.into_iter().next().ok_or_else(|| anyhow!("no PKCS#11 token is present in any slot"))
+    /// Log the session in; a token already logged in by another session is fine. The state of the
+    /// PIN is read first, so a mistake can't block the token without a warning (`last_try`).
+    fn login_ok(p: &Pkcs11, slot: Slot, session: &cryptoki::session::Session, pin: &str, last_try: bool) -> Result<()> {
+        let info = p.get_token_info(slot)?;
+        match pin_state(&info) {
+            "locked" => bail!("the token's PIN is blocked: unblock it with the token's own software (it needs the PUK or administrator PIN)"),
+            "final" if !last_try => bail!("LAST_TRY: only one try is left before the token blocks its PIN"),
+            _ => {}
+        }
+        let auth = AuthPin::new(pin.to_string());
+        // a reader with its own keypad takes no PIN from the program
+        let r = session.login(UserType::User, if pin.is_empty() && info.protected_authentication_path() { None } else { Some(&auth) });
+        let Err(e) = r else { return Ok(()) };
+        let text = e.to_string().to_lowercase();
+        if text.contains("already logged") {
+            return Ok(());
+        }
+        let left = match p.get_token_info(slot).map(|t| pin_state(&t)) {
+            Ok("locked") => ". The PIN is now blocked",
+            Ok("final") => ". Only one try is left",
+            _ => "",
+        };
+        if text.contains("pin") && (text.contains("incorrect") || text.contains("length") || text.contains("invalid") || text.contains("range")) {
+            bail!("wrong PIN{left}");
+        }
+        bail!("the token refused the login{left}: {e}")
+    }
+
+    /// The slot of the token with this serial number, or the first one with a token.
+    fn slot_of(p: &Pkcs11, token: &str) -> Result<Slot> {
+        let all = p.get_slots_with_token()?;
+        if token.is_empty() {
+            return all.into_iter().next().ok_or_else(|| anyhow!("no token is plugged in"));
+        }
+        all.into_iter().find(|s| p.get_token_info(*s).is_ok_and(|t| t.serial_number().trim() == token)).ok_or_else(|| anyhow!("the token with serial number {token} is not plugged in"))
+    }
+
+    pub fn logout(module: &str, token: &str) {
+        let Ok(p) = open(module) else { return };
+        let Ok(slot) = slot_of(&p, token) else { return };
+        if let Ok(s) = p.open_ro_session(slot) {
+            let _ = s.logout(); // logs out every session of this token
+        };
+    }
+
+    pub fn slots(module: &str) -> Result<Vec<super::TokenSlot>> {
+        let p = open(module)?;
+        let mut out = Vec::new();
+        for slot in p.get_slots_with_token()? {
+            let Ok(t) = p.get_token_info(slot) else { continue };
+            let certs = p.open_ro_session(slot).map(|s| certs_of(&p, slot, &s, false)).unwrap_or_default();
+            out.push(super::TokenSlot {
+                label: t.label().trim().to_string(),
+                maker: t.manufacturer_id().trim().to_string(),
+                model: t.model().trim().to_string(),
+                serial: t.serial_number().trim().to_string(),
+                pin: pin_state(&t).into(),
+                keypad: t.protected_authentication_path(),
+                pin_min: t.min_pin_length(),
+                pin_max: t.max_pin_length(),
+                certs,
+            });
+        }
+        Ok(out)
     }
 
     fn key_shape(session: &cryptoki::session::Session, key: ObjectHandle) -> (bool, u32) {
@@ -682,16 +911,13 @@ mod p11 {
             .unwrap_or(false)
     }
 
-    pub fn list(module: &str, pin: &str) -> Result<Vec<TokenCert>> {
-        let p = open(module)?;
-        let slot = first_slot(&p)?;
+    /// The certificates on a token. Private keys are only visible after the login, so before it
+    /// (`logged_in` = false) every personal certificate is listed.
+    fn certs_of(p: &Pkcs11, slot: Slot, session: &cryptoki::session::Session, logged_in: bool) -> Vec<TokenCert> {
         let label = p.get_token_info(slot).map(|t| t.label().trim().to_string()).unwrap_or_else(|_| "PKCS#11 token".into());
-        let pss = supports_pss(&p, slot);
-        let session = p.open_ro_session(slot)?;
-        login_ok(&session, pin)?;
-        let certs = session.find_objects(&[Attribute::Class(ObjectClass::CERTIFICATE)])?;
+        let pss = supports_pss(p, slot);
         let mut out = Vec::new();
-        for c in certs {
+        for c in session.find_objects(&[Attribute::Class(ObjectClass::CERTIFICATE)]).unwrap_or_default() {
             let attrs = session.get_attributes(c, &[AttributeType::Value, AttributeType::Id]).unwrap_or_default();
             let mut der = None;
             let mut id = Vec::new();
@@ -703,24 +929,39 @@ mod p11 {
                 }
             }
             let Some(der) = der else { continue };
-            // only offer certs whose private key is on the token
-            let keys = session.find_objects(&[Attribute::Class(ObjectClass::PRIVATE_KEY), Attribute::Id(id.clone())]).unwrap_or_default();
-            let Some(&key) = keys.first() else { continue };
-            let (rsa, bits) = key_shape(&session, key);
-            let (subject, issuer, not_after, _fp) = crate::upstream::describe(&der);
             let f = crate::upstream::x509_fields(&der).unwrap_or_default();
-            out.push(TokenCert { id: hex(&id), subject, issuer, not_after, not_before: f.not_before, serial: f.serial, algo: algo_label(rsa, bits), store: label.clone(), tls12: rsa && !pss });
+            let (rsa, bits) = if logged_in {
+                // only offer certs whose private key is on the token
+                let keys = session.find_objects(&[Attribute::Class(ObjectClass::PRIVATE_KEY), Attribute::Id(id.clone())]).unwrap_or_default();
+                let Some(&key) = keys.first() else { continue };
+                key_shape(session, key)
+            } else {
+                if crate::certs::details(&der).is_some_and(|d| d.ca) {
+                    continue;
+                }
+                (f.key_type == "RSA", f.key_bits)
+            };
+            let (subject, issuer, not_after, _fp) = crate::upstream::describe(&der);
+            out.push(TokenCert { id: hex(&id), subject, issuer, not_after, not_before: f.not_before, serial: f.serial, algo: algo_label(rsa, bits), store: label.clone(), tls12: rsa && !pss, client_auth: crate::certs::details(&der).map_or(true, |d| d.client_auth) });
         }
-        Ok(out)
+        out
     }
 
-    pub fn load(rule_id: &str, module: &str, key_id_hex: &str, pin: &str) -> Result<(Identity, TokenCert)> {
-        let p = Arc::new(open(module)?);
-        let slot = first_slot(&p)?;
+    pub fn list(module: &str, token: &str, pin: &str, last_try: bool) -> Result<Vec<TokenCert>> {
+        let p = open(module)?;
+        let slot = slot_of(&p, token)?;
+        let session = p.open_ro_session(slot)?;
+        login_ok(&p, slot, &session, pin, last_try)?;
+        Ok(certs_of(&p, slot, &session, true))
+    }
+
+    pub fn load(rule_id: &str, module: &str, token: &str, key_id_hex: &str, pin: &str, last_try: bool) -> Result<(Identity, TokenCert)> {
+        let p = open(module)?;
+        let slot = slot_of(&p, token)?;
         let label = p.get_token_info(slot).map(|t| t.label().trim().to_string()).unwrap_or_else(|_| "PKCS#11 token".into());
         let id_bytes = unhex(key_id_hex);
         let session = p.open_ro_session(slot)?;
-        login_ok(&session, pin)?;
+        login_ok(&p, slot, &session, pin, last_try)?;
         let certs = session.find_objects(&[Attribute::Class(ObjectClass::CERTIFICATE), Attribute::Id(id_bytes.clone())])?;
         let cert = certs.first().ok_or_else(|| anyhow!("no certificate with that id on the token"))?;
         let der = session
@@ -735,7 +976,7 @@ mod p11 {
         let signer = P11Key { ctx: p.clone(), slot, pin: pin.to_string(), id: id_bytes.clone(), rsa, bits, lock: Mutex::new(()) };
         let (subject, issuer, not_after, _fp) = crate::upstream::describe(&der);
         let f = crate::upstream::x509_fields(&der).unwrap_or_default();
-        let info = TokenCert { id: key_id_hex.to_string(), subject, issuer, not_after, not_before: f.not_before, serial: f.serial, algo: algo_label(rsa, bits), store: label, tls12: force_tls12 };
+        let info = TokenCert { id: key_id_hex.to_string(), subject, issuer, not_after, not_before: f.not_before, serial: f.serial, algo: algo_label(rsa, bits), store: label, tls12: force_tls12, client_auth: crate::certs::details(&der).map_or(true, |d| d.client_auth) };
         let signing: Arc<dyn SigningKey> = Arc::new(signer);
         let chain = vec![CertificateDer::from(der)];
         let ck = certified_key(chain.clone(), signing);
@@ -858,6 +1099,32 @@ mod tests {
     // signed the transcript correctly. Enable with a configured token:
     //   BELCHY_P11_MODULE=/usr/lib/softhsm/libsofthsm2.so BELCHY_P11_PIN=1234 BELCHY_P11_ID=01 \
     //     cargo test pkcs11_token_signs_mtls_handshake -- --ignored --nocapture
+    // Two tokens in one module: each is found by its serial number, a wrong PIN is refused and
+    // doesn't disturb the other token, and a logout makes the PIN necessary again.
+    #[test]
+    #[ignore]
+    fn pkcs11_two_tokens_and_logout() {
+        let (Ok(module), Ok(pin), Ok(second)) = (std::env::var("BELCHY_P11_MODULE"), std::env::var("BELCHY_P11_PIN"), std::env::var("BELCHY_P11_SECOND")) else { return };
+        let slots = super::slots_pkcs11(&module).expect("slots");
+        let b = slots.iter().find(|s| s.label.trim() == second).expect("second token");
+        let a = slots.iter().find(|s| s.label.trim() != second && !s.certs.is_empty()).expect("first token");
+        assert!(a.serial != b.serial && b.pin == "ok" && !b.keypad, "{slots:?}");
+        let cert = &b.certs[0];
+        assert!(cert.client_auth && !a.certs.iter().any(|c| c.id == cert.id), "{slots:?}");
+        let e = super::list_pkcs11(&module, &b.serial, "9999", false).unwrap_err().to_string();
+        assert!(e.to_lowercase().contains("pin"), "{e}");
+        assert!(super::unlock_pkcs11(&module, &a.serial, &cert.id, &pin, false).is_err(), "the key is on the other token");
+        super::unlock_pkcs11(&module, &b.serial, &cert.id, &pin, false).expect("unlock");
+        let rule = crate::upstream::ClientCertRule { id: "r".into(), module: module.clone(), token: b.serial.clone(), key_id: cert.id.clone(), ..Default::default() };
+        assert_eq!(super::pkcs11_unlocked(&rule).expect("unlocked").id, "r");
+        assert!(super::pkcs11_unlocked(&crate::upstream::ClientCertRule { token: a.serial.clone(), ..rule.clone() }).is_none());
+        // the list can still be read while a token is in use
+        assert_eq!(super::slots_pkcs11(&module).expect("slots again").len(), slots.len());
+        super::logout_pkcs11(&module, &b.serial);
+        assert!(super::pkcs11_unlocked(&rule).is_none());
+        assert!(super::list_pkcs11(&module, &b.serial, "9999", false).is_err(), "logged out: the PIN counts again");
+    }
+
     #[test]
     #[ignore]
     fn pkcs11_token_signs_mtls_handshake() {
@@ -869,10 +1136,10 @@ mod tests {
         let pin = std::env::var("BELCHY_P11_PIN").expect("set BELCHY_P11_PIN");
         let want_id = std::env::var("BELCHY_P11_ID").expect("set BELCHY_P11_ID");
 
-        let certs = super::list_pkcs11(&module, &pin).expect("list token");
+        let certs = super::list_pkcs11(&module, "", &pin, false).expect("list token");
         assert!(certs.iter().any(|c| c.id == want_id), "token has no cert with id {want_id}: {certs:?}");
-        super::unlock_pkcs11("test-rule", &module, &want_id, &pin).expect("unlock token");
-        let identity = super::pkcs11_unlocked("test-rule").expect("identity after unlock");
+        super::unlock_pkcs11(&module, "", &want_id, &pin, false).expect("unlock token");
+        let identity = super::pkcs11_unlocked(&crate::upstream::ClientCertRule { id: "test-rule".into(), module: module.clone(), key_id: want_id.clone(), ..Default::default() }).expect("identity after unlock");
 
         // a server that REQUIRES a client cert and verifies the handshake signature for real
         #[derive(Debug)]

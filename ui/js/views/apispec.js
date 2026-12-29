@@ -1,4 +1,6 @@
-// API spec: an OpenAPI 3 document built from what you browsed — templated paths, parameters with
+// API spec. Compare (apicompare.js), Crawl (apicrawl.js), Missing squares (apigrid.js), Right order
+// (apiorder.js), Learn an endpoint (apilearn.js) and
+// From traffic, below: an OpenAPI 3 document built from what you browsed — templated paths, parameters with
 // inferred types, JSON schemas, auth schemes and (masked) examples. Export it for the report, or
 // send an endpoint's real request to Repeater / Fuzzer, or run the Auth matrix on endpoints.
 import { h, toast, split, debounce, esc, toggleSwitch, contextMenu, copyText } from '../util.js';
@@ -7,7 +9,14 @@ import { iconEl, icon } from '../icons.js';
 import { VTable } from '../vtable.js';
 import { invoke } from '../api.js';
 import { state } from '../store.js';
-import { sendToRepeater, sendToFuzzer, runAuthMatrix, saveText } from '../actions.js';
+import { sendToRepeater, sendToFuzzer, sendToApiLearn, runAuthMatrix, saveText } from '../actions.js';
+import { on, emit } from '../store.js';
+import { sourceBar, loadDoc } from '../apictx.js';
+import { createCompareView } from '../apicompare.js';
+import { createOrderView } from '../apiorder.js';
+import { createLearnView } from '../apilearn.js';
+import { createCrawlView } from '../apicrawl.js';
+import { createGridView } from '../apigrid.js';
 
 let opts = { hosts: [], in_scope_only: true, include_pages: false, title: '' };
 let result = null;
@@ -16,6 +25,8 @@ let query = '';
 let fmt = 'yaml';
 let table, hostsEl, statsEl, detailEl, specEl, tabSeg, genBtn, scopeSw, pagesSw;
 let tab = 'operation';
+let setMode = () => {};
+let showing = () => {};
 
 const METHOD_CLS = { GET: 'm-get', POST: 'm-post', PUT: 'm-put', PATCH: 'm-patch', DELETE: 'm-delete' };
 
@@ -127,6 +138,7 @@ function rowMenu(e, ev) {
     { label: 'Send to Repeater', action: () => sendToRepeater(last) },
     { label: 'Send to Fuzzer', action: () => sendToFuzzer(last) },
     { label: 'Run Auth matrix on this endpoint', action: () => runAuthMatrix([last]) },
+    { label: 'Learn what this endpoint needs', action: () => sendToApiLearn(last) },
     { label: 'Copy path', action: () => copyText(e.path) },
   ]);
 }
@@ -182,12 +194,57 @@ export function init(root) {
   specEl = h('textarea', { class: 'textarea as-spec', readonly: true, spellcheck: 'false', hidden: true, placeholder: 'Not generated yet' });
   const right = h('div', { class: 'card as-right' }, h('div', { class: 'card-head' }, tabSeg, h('div', { class: 'spacer' }), fmtSeg), h('div', { class: 'card-body as-right-body' }, detailEl, specEl));
 
-  root.append(h('div', { class: 'as-page' }, top, split([list, right], { dir: 'h', key: 'apispec-h', initial: 0.55 })));
+  const spec = h('div', { class: 'as-page' }, top, split([list, right], { dir: 'h', key: 'apispec-h', initial: 0.55 }));
   renderHosts();
   renderDetail();
+
+  const learn = createLearnView();
+  const go = {
+    learn: (target, text) => { setMode('learn'); learn.load(target, text); },
+    order: (keys) => { setMode('order'); order.choose(keys); },
+  };
+  const compare = createCompareView(go);
+  const order = createOrderView(go);
+  const crawl = createCrawlView();
+  const squares = createGridView();
+  const bar = sourceBar();
+  const MODES = [['spec', 'file', 'From traffic', spec], ['compare', 'comparer', 'Compare with a file', compare.el, compare], ['crawl', 'radar', 'Crawl', crawl.el, crawl], ['squares', 'matrix', 'Missing squares', squares.el, squares], ['order', 'list', 'Right order', order.el, order], ['learn', 'spark', 'Learn an endpoint', learn.el, learn]];
+  const subs = MODES.map(([m, , , el]) => h('div', { class: 'subview', 'data-m': m }, el));
+  const seg = h('div', { class: 'seg seg-lg' }, MODES.map(([m, ic, label]) => h('button', { 'data-m': m, onclick: () => setMode(m) }, iconEl(ic), label)));
+  let mode = 'spec';
+  setMode = (m) => {
+    mode = m;
+    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+    subs.forEach((s) => s.classList.toggle('active', s.dataset.m === m));
+    bar.el.hidden = m === 'spec' || m === 'learn';
+    showing();
+  };
+  showing = () => {
+    if (!bar.el.hidden) bar.refresh();
+    MODES.find((x) => x[0] === mode)[4]?.show();
+  };
+  root.append(h('div', { class: 'toolbar' }, seg), bar.el, h('div', { class: 'subviews' }, ...subs));
+  seg.firstChild.classList.add('on');
+  subs[0].classList.add('active');
+  bar.el.hidden = true;
+  on('send:api-learn', ({ target, text }) => { emit('navigate', 'apispec'); go.learn(target, text); });
+  on('api:mode', (m) => { emit('navigate', 'apispec'); setMode(m); });
+}
+
+export function paletteActions() {
+  return [
+    { label: 'API: from traffic', keywords: 'openapi swagger generate spec', action: () => setMode('spec') },
+    { label: 'API: compare with a file', keywords: 'openapi swagger postman undocumented never called', action: () => setMode('compare') },
+    { label: 'API: crawl', keywords: 'crawler spider follow ids links discover endpoints new', action: () => setMode('crawl') },
+    { label: 'API: missing squares', keywords: 'methods grid resources get post put patch delete options allow', action: () => setMode('squares') },
+    { label: 'API: right order', keywords: 'ids chain sequence create fresh', action: () => setMode('order') },
+    { label: 'API: learn an endpoint', keywords: 'errors required fields unknown', action: () => setMode('learn') },
+  ];
 }
 
 export function show() {
   renderHosts();
   if (table) table.schedule();
+  loadDoc();
+  showing();
 }

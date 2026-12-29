@@ -11,7 +11,7 @@ import { createMessagePane } from '../editor.js';
 import { VTable } from '../vtable.js';
 import { invoke } from '../api.js';
 import { emit, on, state } from '../store.js';
-import { createDiscover, loadRequest, savedFindings, refreshDiscover, selectFinding, markValue } from './paramdiscover.js';
+import { createDiscover, loadRequest, savedFindings, refreshDiscover, selectFinding, markValue, discoverMany } from './paramdiscover.js';
 import { sendRequestToIntruder, sendRequestToFuzzer, sendRequestToRepeater } from '../actions.js';
 
 const LOCATIONS = [
@@ -412,6 +412,7 @@ export function init(el) {
   showDetail(null);
 
   on('send:paramminer', ({ target, text }) => { loadRequest(target, text); setTab('discover'); });
+  on('params:many', (ids) => { setTab('discover'); discoverMany(ids); });
   on('params:show', ({ name, location }) => {
     setTab('inventory');
     loc = location === 'response' ? 'response' : 'request';

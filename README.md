@@ -6,8 +6,8 @@
 <h4 align="center">An intercepting HTTP(S) proxy for web application testing, built for speed.<br>Burp Pro-style tools on a Rust engine, in a desktop app that stays responsive at 100k requests.</h4>
 
 <p align="center">
-  <a href="assets/video/belchy.mp4?raw=true"><img src="assets/video/belchy-preview.webp" width="100%" alt="Belchy in 30 seconds: a request is caught, changed in Repeater, tried with every number in Intruder, checked and explained"></a>
-  <br><em>Belchy in 30 seconds. This preview is silent: click it to download the full video with sound (9 MB).</em>
+  <a href="assets/video/belchy-30s.mp4?raw=true"><img src="assets/video/belchy-preview.webp" width="100%" alt="Belchy in 30 seconds: a request is caught, changed in Repeater, tried with every number in Intruder, checked and explained"></a>
+  <br><em>Belchy in 30 seconds. This preview is silent: click it to download the full video with sound (30 MB, 1080p at 60 frames per second).</em>
 </p>
 
 <div align="center">
@@ -100,6 +100,22 @@
 </tr>
 <tr>
 <td colspan="2"><b>Privacy screen.</b> F8 blurs client addresses, names, cookies and tokens before you share your screen.</td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/api-crawl.png" alt="The API crawler: known and newly found endpoints, with the calls and answers"></td>
+<td width="50%"><img src="assets/screenshots/missing-squares.png" alt="Missing squares: every API resource against GET, POST, PUT, PATCH and DELETE"></td>
+</tr>
+<tr>
+<td><b>API crawler.</b> Follows the IDs and links in the answers to endpoints nobody opened. It only sends GET, and shows how each endpoint was found.</td>
+<td><b>Missing squares.</b> Every resource against GET, POST, PUT, PATCH and DELETE. The empty ones are checked without changing any data: here the server turns out to have a DELETE that never showed up in the traffic.</td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/repeater-tabs.png" alt="Repeater with two rows of tabs and the searchable list of all tabs"></td>
+<td width="50%"><img src="assets/screenshots/change-many-tabs.png" alt="Changing the login in 20 Repeater tabs at once, with a preview"></td>
+</tr>
+<tr>
+<td><b>Many Repeater tabs.</b> Two rows of tabs and a list you can search by name, address, method or status. <code>Ctrl+Tab</code> goes back to the last ones.</td>
+<td><b>Change many tabs.</b> A new cookie, token or host in a whole group of tabs at once, with a preview of every change.</td>
 </tr>
 <tr>
 <td colspan="2"><img src="assets/screenshots/known-cves.png" alt="Known CVEs: products and versions seen in traffic with their vulnerabilities"></td>
@@ -227,19 +243,22 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | **Intercept** | Hold requests (and responses), edit them, Forward or Drop. Content-Length is fixed for you. Match & Replace rewrites traffic on the fly. |
 | **Never touched** | Every link, button and form on the pages you visited that was never opened or sent: admin links, commented-out and hidden elements, unused form buttons. Rows leave the list as you use them. |
 | **Sitemap / Scope** | Host and path tree, with include/exclude globs such as `*.example.com` and `!cdn.example.com`. |
-| **Parameters** | Every input seen in your traffic, with types, values, endpoints and what makes it interesting. |
+| **Parameters** | Every input seen in your traffic, with types, values, endpoints and what makes it interesting. **Discover** looks for hidden parameters in one request, or in every request you captured. |
 | **Recon** | Endpoints and secrets mined from JavaScript as you browse. |
 
 **Attack**
 
 | Tool | What it does |
 | --- | --- |
-| **Repeater** | Tabbed editor with per-tab history, find and replace (Ctrl+H, with regular expressions), adjustable text size (Ctrl + mouse wheel), HTTP/1.1 and HTTP/2, the Inspector, **custom actions**, and Burp-style tab groups sent in sequence or in parallel (single-packet attack) for race conditions. |
+| **Repeater** | Tabbed editor with one or two rows of tabs, a searchable list of all of them (Ctrl+Shift+A), Ctrl+Tab between recent ones and one change made in many tabs at once. Per-tab history, find and replace (Ctrl+H, with regular expressions), adjustable text size (Ctrl + mouse wheel), HTTP/1.1 and HTTP/2, the Inspector, **custom actions**, and Burp-style tab groups sent in sequence or in parallel (single-packet attack) for race conditions. |
 | **Intruder** | Four attack types, concurrency, throttling and retries, grep match / extract, filters with **NOT** search, session-handling macros and a CAPTCHA pause. Attacks can open in their own window. The **Payload helper** turns a filter described in words ("quotes are escaped, 40 characters maximum") into payloads that fit. |
 | **Fuzzer** | Fuzz a request with payloads for a chosen vulnerability class, against a baseline. |
 | **Macros** | Request flows with repeats, a cookie jar, extracted variables and before/after scripts. They run on their own or between Intruder requests. |
 | **Bypasser** | Path and header tricks to get past a 401 / 403. |
-| **JWT Editor / OAuth** | Decode, edit, re-sign and attack JWTs; PKCE, the authorization-code flow and token decoding. |
+| **JWT Editor** | Every token seen in traffic with its weaknesses. Decode, edit and re-sign, guess weak secrets, and send forged copies to see which ones the server accepts. |
+| **OAuth / OIDC** | Walk through a login step by step (PKCE, code, tokens), and test how the login server checks the return address, state, scopes and PKCE. |
+| **API spec** | Builds an OpenAPI document from the traffic. Compares the client's OpenAPI, Swagger or Postman file with it: endpoints never called, endpoints not documented, answers that differ, and endpoints that work without the login. Calls endpoints in the right order with fresh IDs, and learns what an undocumented endpoint needs from its error messages. **Crawl** follows IDs and links in the answers to endpoints nobody opened, sending only GET. **Missing squares** sets every resource against GET, POST, PUT, PATCH and DELETE, and checks the empty ones without changing any data. |
+| **Client certificates** | Smartcards, USB tokens (Windows store or PKCS#11), `.p12` and PEM files. Checks whether a site asks for a certificate and whether it accepts yours. |
 | **SOAP workbench** | WSDL projects with generated requests, WS-Security, client certificates, SOAP probes and test cases. |
 | **Test accounts** | Encrypted identities with a built-in 2FA authenticator, usable in any request as `{{vault:…}}` / `{{totp:…}}`. |
 
@@ -350,6 +369,13 @@ src-tauri/src/
   checks.rs       YAML checks (passive + active) and issues;  liveaudit.rs feeds them
   passivepack.rs  the built-in passive checks (assets/protected/packs);  facts.rs answers their harder questions
   nuclei.rs       native Nuclei template runner
+  authtest.rs     sends changed copies of a login request (JWT and OAuth tests) and compares the answers
+  apidoc.rs       reads the client's API file and compares it with the traffic;  apispec.rs builds one from the traffic
+  apichain.rs     which endpoint gives the IDs another one needs, and calling them in that order;  apisend.rs sends
+  apiteach.rs     learns what an endpoint needs from its error messages
+  apicrawl.rs     follows links and IDs in API answers to new endpoints;  apigrid.rs finds the methods nobody tried on each resource
+  paramqueue.rs   hidden parameter discovery over every captured request
+  certs.rs, tokenauth.rs  client certificates: files, the Windows store and PKCS#11 tokens; certprompt.rs asks for one
   untouched.rs    links, buttons and forms on visited pages that no request in History matches
   cvescan.rs      known vulnerabilities by version: versions.rs reads them, cvedb.rs is the offline CVE list (examples/cvepack.rs builds it)
   captcha.rs      challenge detection and the CAPTCHA pause

@@ -2,6 +2,14 @@
 
 mod aiuse;
 mod authmatrix;
+mod apichain;
+mod apicrawl;
+mod apigrid;
+mod apidoc;
+mod apisend;
+mod apiteach;
+mod authtest;
+mod paramqueue;
 mod autopilot;
 mod authz;
 mod autovars;
@@ -55,6 +63,7 @@ mod cdp;
 mod impersonate;
 mod captcha;
 mod certprompt;
+mod certs;
 mod nuclei;
 mod vault;
 mod winauth;
@@ -223,6 +232,26 @@ fn main() {
             commands::window_new,
             commands::window_focus,
             commands::apispec_build,
+            commands::apidoc_get,
+            commands::apidoc_clear,
+            commands::apidoc_open,
+            commands::apidoc_open_path,
+            commands::apidoc_open_url,
+            commands::apidoc_open_history,
+            commands::apidoc_seen,
+            commands::apidoc_compare,
+            commands::apidoc_check_logins,
+            commands::apidoc_request,
+            commands::apichain_model,
+            commands::apichain_run,
+            commands::apichain_fill,
+            commands::apiteach_run,
+            commands::apicrawl_run,
+            commands::apigrid_build,
+            commands::apigrid_run,
+            commands::apigrid_request,
+            commands::params_queue,
+            commands::api_login,
             commands::untouched_view,
             commands::untouched_mark,
             commands::untouched_request,
@@ -272,6 +301,8 @@ fn main() {
             commands::fuzz_pick_file,
             commands::fuzz_file_info,
             commands::jwt_crack,
+            commands::jwt_crack_file,
+            commands::authtest_run,
             commands::intruder_stop,
             commands::intruder_get,
             commands::intruder_info,
@@ -371,6 +402,7 @@ fn main() {
             commands::organizer_set_note,
             commands::organizer_delete,
             commands::organizer_clear,
+            commands::latest_login,
             commands::jsrecon_list,
             commands::jsrecon_clear,
             commands::jsrecon_request,
@@ -585,6 +617,11 @@ fn main() {
             commands::token_list_windows,
             commands::token_windows_rule,
             commands::token_list_pkcs11,
+            commands::token_modules,
+            commands::token_slots,
+            commands::token_logout,
+            commands::client_cert_status,
+            commands::client_cert_test,
             commands::token_pkcs11_rule,
             commands::token_pkcs11_unlock,
             commands::clientcert_prompt,
@@ -593,6 +630,8 @@ fn main() {
             commands::client_cert_unlock,
             commands::client_cert_sessions,
             commands::client_cert_forget_session,
+            commands::client_cert_keep_session,
+            commands::token_pick_module,
             commands::clientcert_reset_declined,
         ])
         .run(tauri::generate_context!())

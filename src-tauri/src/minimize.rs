@@ -270,15 +270,15 @@ impl Parsed {
 // ---------------------------------------------------------------------------- response comparison
 
 #[derive(Clone)]
-struct Resp {
-    status: u16,
-    location: Option<String>,
-    text: Vec<u8>,
-    len: usize,
-    head: String,
+pub(crate) struct Resp {
+    pub status: u16,
+    pub location: Option<String>,
+    pub text: Vec<u8>,
+    pub len: usize,
+    pub head: String,
 }
 
-fn resp_of(raw: &[u8]) -> Resp {
+pub(crate) fn resp_of(raw: &[u8]) -> Resp {
     let bs = http::split_head(raw);
     let head = Head::parse(&raw[..bs]);
     let (body, _) = http::decode_body(&head, &raw[bs..]);

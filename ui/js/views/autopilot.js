@@ -244,7 +244,7 @@ async function openDialog({ target, text, entryId = null, selection = '', preset
     h('div', { class: 'faint ap-dlg-note' }, 'Safe mode refuses payloads that change or destroy data (DROP, DELETE, rm, …) and delays over 10 s. Every request is recorded in History (cyan).'),
     hintIn,
     h('div', { class: 'ap-dlg-model' }, iconEl('spark'), agent && agent[1] ? h('span', {}, 'Agent model: ', h('b', {}, `${agent[0]} · ${agent[1]}`)) : h('span', { class: 'iw-warn' }, 'No model is set for agent jobs.'),
-      h('a', { href: '#', onclick: (e) => { e.preventDefault(); close(); emit('navigate', 'assistant'); } }, 'Model routing')));
+      h('a', { href: '#', onclick: (e) => { e.preventDefault(); close(); emit('navigate', 'assistant'); emit('assistant:panel', 'setup'); } }, 'Model routing')));
   const close = modal({
     title: 'Autopilot a parameter',
     width: 720,

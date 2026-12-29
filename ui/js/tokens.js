@@ -22,6 +22,14 @@ export function decodeJwt(tok) {
   return { header: j(parts[0]), payload: j(parts[1]), signature: parts[2] || '' };
 }
 
+/** Encrypted token (JWE): five parts, only the header can be read. */
+export function jweHeader(tok) {
+  const parts = (tok || '').trim().split('.');
+  if (parts.length !== 5) return null;
+  const d = decodeJwt(tok);
+  return d && d.header && d.header.enc ? d.header : null;
+}
+
 export function isJwt(tok) {
   const d = decodeJwt(tok);
   return !!(d && d.header && d.payload);
@@ -87,4 +95,45 @@ export function renderDecoded(container, tok, { title = 'token', showToken = tru
   for (const [k, v] of Object.entries(d.payload)) list.append(claimRow(k, v));
   container.append(list);
   if (es) container.append(h('div', { class: 'claim-exp ' + (es.expired ? 'bad' : 'good') }, es.text));
+}
+
+// ---- JWT analysis (client-side: expiry is relative to *now*, so it is computed at render) ----
+
+function relTime(sec) {
+  const a = Math.abs(sec);
+  const u = a < 90 ? `${Math.round(a)}s` : a < 5400 ? `${Math.round(a / 60)}m` : a < 172800 ? `${Math.round(a / 3600)}h` : `${Math.round(a / 86400)}d`;
+  return u;
+}
+
+/**
+ * Expiry state + weaknesses of a JWT: `state` {key, text} drives the Expiry column; `risks` is a
+ * list of short findings (alg none, HMAC, no exp, long lifetime, key-location headers, …).
+ */
+export function analyseJwt(value, nowSec = Date.now() / 1000) {
+  const d = decodeJwt(value);
+  const risks = [];
+  if (!d || !d.header || !d.payload) return { state: { key: 'na', text: '' }, risks, lifetime: null };
+  const hd = d.header;
+  const p = d.payload;
+  const alg = String(hd.alg || '');
+  if (!alg || /^none$/i.test(alg)) risks.push('alg "none" — unsigned token');
+  else if (/^HS/i.test(alg)) risks.push(`${alg} (shared secret) — try a weak-secret brute force`);
+  if (!d.signature && !/^none$/i.test(alg)) risks.push('empty signature');
+  for (const k of ['jku', 'x5u', 'jwk']) if (hd[k] != null) risks.push(`"${k}" header — key location an attacker may control`);
+  if (hd.kid != null && /[./\\'"]|\s/.test(String(hd.kid))) risks.push('"kid" contains path / quote characters — injection surface');
+  let state;
+  let lifetime = null;
+  if (typeof p.exp !== 'number') {
+    state = { key: 'noexp', text: 'no exp' };
+    risks.push('no "exp" — the token never expires');
+  } else {
+    const left = p.exp - nowSec;
+    state = left < 0 ? { key: 'expired', text: `expired ${relTime(left)} ago` } : { key: left < 600 ? 'soon' : 'valid', text: `valid ${relTime(left)}` };
+    if (typeof p.iat === 'number') {
+      lifetime = p.exp - p.iat;
+      if (lifetime > 86400 * 7) risks.push(`long lifetime (${relTime(lifetime)})`);
+    }
+  }
+  if (typeof p.nbf === 'number' && p.nbf > nowSec + 60) risks.push('"nbf" is in the future');
+  return { state, risks, lifetime };
 }

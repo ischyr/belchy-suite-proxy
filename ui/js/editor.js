@@ -9,6 +9,8 @@ import { invoke, schemeUrl } from './api.js';
 import { featureOn } from './edition.js';
 import { openFindBar, expandReplacement } from './findbar.js';
 import { trackEditor, textLine, textSizeItems } from './textsize.js';
+import { sameTargets, sameChanged, sameOn, setSameOn } from './samevalue.js';
+import { findSame } from './samematch.js';
 
 // characters coloured per message; anything after this is shown as plain text
 // (kept below the highlighter's body limit so the coloured part includes the body)
@@ -266,6 +268,12 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
   const search = { term: '', regex: false, caseSensitive: false, hits: [], cur: -1, error: null };
   // reflection highlights: [pos, len, label] ranges where a request value is echoed back
   let reflRanges = [];
+  // the value selected somewhere else on screen (samevalue.js); its layer is made when first needed
+  let sameRanges = [];
+  let sameAt = -1;
+  let same = null;
+  let sameVp = null;
+  const sameListeners = [];
   const valueListeners = [];
   const searchListeners = [];
   // big texts: line offsets, the rendered window of lines, measured line height
@@ -338,7 +346,8 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
   function renderFull(v) {
     const plain = curMode === 'plain';
     el.classList.toggle('plain', plain);
-    for (const layer of [hl, marks, refl, gutter]) {
+    for (const layer of [hl, marks, refl, gutter, same]) {
+      if (!layer) continue;
       layer.style.minWidth = '';
       layer.style.minHeight = '';
     }
@@ -357,6 +366,7 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     }
     renderMarks();
     renderRefl();
+    renderSame();
   }
 
   function visibleLines() {
@@ -385,10 +395,12 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     lastLines = -1; // the small-text path rebuilds the gutter from scratch
     renderMarks();
     renderRefl();
+    renderSame();
     // the layers must scroll exactly as far as the textarea, though they hold a fraction of it
     const w = `${ta.scrollWidth}px`;
     const hgt = `${ta.scrollHeight}px`;
-    for (const layer of [hl, marks, refl]) {
+    for (const layer of [hl, marks, refl, same]) {
+      if (!layer) continue;
       layer.style.minWidth = w;
       layer.style.minHeight = hgt;
     }
@@ -456,6 +468,10 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     if (marksVp.scrollLeft !== x) marksVp.scrollLeft = x;
     if (reflVp.scrollTop !== y) reflVp.scrollTop = y;
     if (reflVp.scrollLeft !== x) reflVp.scrollLeft = x;
+    if (sameVp && sameRanges.length) {
+      if (sameVp.scrollTop !== y) sameVp.scrollTop = y;
+      if (sameVp.scrollLeft !== x) sameVp.scrollLeft = x;
+    }
     if (gutterWrap.scrollTop !== y) gutterWrap.scrollTop = y;
   }
 
@@ -493,6 +509,32 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     for (const r of reflRanges) if (r[0] >= end && r[0] <= v.length) { clean.push(r); end = r[0] + r[1]; }
     refl.innerHTML = rangesHtml(clean, (r) => `<mark class="refl" title="${('reflected: ' + (r[2] || '')).replace(/"/g, '&quot;')}">`);
     sync();
+  }
+
+  function renderSame() {
+    if (!sameRanges.length) {
+      if (same) same.textContent = '';
+      return;
+    }
+    if (!same) {
+      same = h('pre', { class: 'ed-text ed-same', 'aria-hidden': 'true' });
+      sameVp = h('div', { class: 'ed-layer' }, same);
+      code.prepend(sameVp);
+    }
+    if (virt) {
+      same.style.minWidth = `${ta.scrollWidth}px`;
+      same.style.minHeight = `${ta.scrollHeight}px`;
+    }
+    same.innerHTML = rangesHtml(sameRanges, (r, i) => `<mark class="${i === sameAt ? 'cur' : ''}">`);
+    sync();
+  }
+
+  function setSameRanges(r) {
+    if (!r.length && !sameRanges.length) return;
+    sameRanges = r;
+    sameAt = -1;
+    renderSame();
+    for (const fn of sameListeners) fn(r.length);
   }
 
   function renderMarks() {
@@ -562,6 +604,8 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
   new ResizeObserver(() => { if (virt) renderWindow(false); }).observe(ta);
   ta.addEventListener('input', () => {
     if (search.term) computeHits();
+    if (sameRanges.length) { sameRanges = []; for (const fn of sameListeners) fn(0); } // places move while typing
+    sameChanged();
     schedule();
     onInput && onInput(expand(ta.value));
   });
@@ -703,6 +747,15 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
       openFindBar(api, { replace });
     },
     onSearch: (fn) => searchListeners.push(fn),
+    /** fn(n): how many other places show the selected value here */
+    onSame: (fn) => sameListeners.push(fn),
+    /** Goes to the next of them. */
+    nextSame() {
+      if (!sameRanges.length) return;
+      sameAt = (sameAt + 1) % sameRanges.length;
+      renderSame();
+      scrollToPos(sameRanges[sameAt][0]);
+    },
     /** Replaces the current match and moves to the next: 1, 0 (nothing to do) or 'folded'. */
     replaceMatch(repl) {
       const hit = search.hits[search.cur];
@@ -750,6 +803,8 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
       ta.scrollTop = 0;
       ta.scrollLeft = 0;
       reflRanges = []; // positions are stale once the text changes; the caller re-sets them
+      if (sameRanges.length) { sameRanges = []; for (const fn of sameListeners) fn(0); }
+      sameChanged();
       if (search.term) computeHits();
       render();
       valueListeners.forEach((f) => f());
@@ -865,6 +920,7 @@ export function createEditor({ readOnly = false, mode = 'http', placeholder = ''
     },
   };
   edByEl.set(el, api);
+  sameTargets.set(el, { set: (spec, skip) => setSameRanges(spec ? findSame(ta.value, spec).filter(([p, l]) => !skip || p + l <= skip[0] || p >= skip[1]) : []) });
   return api;
 }
 
@@ -890,11 +946,17 @@ function searchBox(ed, key) {
 
   const input = h('input', { placeholder: 'Search…', spellcheck: 'false' });
   const count = h('span', { class: 'search-count' });
+  let same = 0; // other places with the value that is selected on screen
+  count.addEventListener('mousedown', (e) => { if (!input.value && same) e.preventDefault(); }); // the selection stays
+  count.addEventListener('click', () => { if (!input.value && same) ed.nextSame(); });
   const flags = h('span', { class: 'search-flags' });
   const show = () => {
     const s = ed.searchState();
     count.classList.toggle('err', !!s.error);
-    count.textContent = !input.value ? '' : s.error ? s.error : s.total ? `${s.cur + 1} of ${s.total}` : '0 matches';
+    const other = !input.value && same > 0;
+    count.classList.toggle('same', other);
+    count.title = other ? `The selected value is in ${same} other place${same === 1 ? '' : 's'} here. Click to go to the next one.` : '';
+    count.textContent = other ? `${same} same` : !input.value ? '' : s.error ? s.error : s.total ? `${s.cur + 1} of ${s.total}` : '0 matches';
     flags.textContent = (opts.caseSensitive ? 'Aa' : '') + (opts.regex ? ' .*' : '');
   };
   const update = (scroll = true) => {
@@ -919,6 +981,7 @@ function searchBox(ed, key) {
       { label: 'Case sensitive', checked: opts.caseSensitive, action: toggle('caseSensitive') },
       { label: 'Regex', checked: opts.regex, action: toggle('regex') },
       { label: 'Auto-scroll to match when text changes', checked: opts.autoScroll, action: toggle('autoScroll') },
+      { label: 'Light up the selected value everywhere', checked: sameOn(), action: () => setSameOn(!sameOn()) },
       ...(ed.textarea.readOnly ? [] : [{ sep: true }, { label: 'Find and replace…', hint: 'Ctrl+H', action: () => ed.openFind({ replace: true }) }]),
       { sep: true },
       ...textSizeItems(ed.el),
@@ -951,6 +1014,7 @@ function searchBox(ed, key) {
   field.append(input, flags);
   const el = h('div', { class: 'search-bar' }, gear, prev, next, eolBtn, field, count);
   show();
+  ed.onSame((n) => { same = n; show(); });
   // new text (response arrived, other item selected…) → recount, auto-scroll if enabled
   ed.onValueSet(() => {
     if (input.value) update(opts.autoScroll);

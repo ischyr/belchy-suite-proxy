@@ -265,7 +265,7 @@ export function init(root) {
   testsIn = h('input', { class: 'input sm', type: 'number', min: '1', max: '8', style: { width: '54px' }, onchange: () => saveConfig({ max_tests: Math.min(8, Math.max(1, +testsIn.value || 4)) }) });
   budgetIn = h('input', { class: 'input sm', type: 'number', min: '5', max: '60', style: { width: '58px' }, onchange: () => saveConfig({ test_budget: Math.min(60, Math.max(5, +budgetIn.value || 15)) }) });
   statsEl = h('div', { class: 'as-stats' });
-  modelEl = h('span', { class: 'faint as-model', title: 'Planning and tests use the model routed for agent jobs (Assistant › Model routing)' });
+  modelEl = h('span', { class: 'faint as-model', title: 'Planning and tests use the model routed for agent jobs (Assistant › Setup › Model routing)' });
   barEl = h('div', { class: 'toolbar as-bar' },
     autoSw,
     h('label', { class: 'as-opt', title: 'Most tests planned per endpoint' }, h('span', { class: 'faint' }, 'Tests'), testsIn),

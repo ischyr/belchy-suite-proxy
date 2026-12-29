@@ -332,6 +332,112 @@ pub async fn connect_alpn(t: &Target, timeout: Duration, alpn: Alpn) -> Result<(
     }
 }
 
+/// One try of a TLS server for the certificate test: what it asked for and what it answered.
+#[derive(serde::Serialize, Clone, Debug, Default)]
+pub struct CertProbe {
+    /// The handshake was completed (with TLS 1.3 the server can still refuse right after it).
+    pub connected: bool,
+    pub tls: String,
+    pub cipher: String,
+    /// The server asked for a client certificate during the handshake.
+    pub asked: bool,
+    /// The CAs it accepts (empty: any).
+    pub cas: Vec<String>,
+    pub status: Option<u16>,
+    pub title: String,
+    pub error: Option<String>,
+    pub ms: u64,
+    /// The server's own certificate.
+    #[serde(skip)]
+    pub server: Option<Vec<u8>>,
+}
+
+/// Connects once, with or without a client certificate, and asks for `path`. No prompt, no
+/// session kept for later, nothing learned about the host.
+pub async fn cert_probe(t: &Target, path: &str, identity: Option<&crate::upstream::Identity>, timeout: Duration) -> CertProbe {
+    let started = std::time::Instant::now();
+    let mut p = CertProbe::default();
+    let asked: Arc<Mutex<Option<Vec<String>>>> = Arc::default();
+    if let Err(e) = tokio::time::timeout(timeout, CERT_REQUEST.scope(asked.clone(), probe_once(t, path, identity, &mut p))).await.unwrap_or_else(|_| Err(anyhow!("no answer within {} seconds", timeout.as_secs()))) {
+        p.error = Some(format!("{e:#}"));
+    }
+    if let Some(cas) = asked.lock().unwrap().take() {
+        p.asked = true;
+        p.cas = cas;
+    }
+    p.ms = started.elapsed().as_millis() as u64;
+    p
+}
+
+async fn probe_once(t: &Target, path: &str, identity: Option<&crate::upstream::Identity>, p: &mut CertProbe) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let io = crate::upstream::dial(&t.host, t.port, Duration::from_secs(20)).await?;
+    // a site that asks on certain pages only: Windows TLS, which can present it at any moment
+    let mut io: BoxIo = if identity.is_some_and(|i| i.late_cert && i.thumbprint.is_some()) {
+        let c = connect_late_cert(io, t, identity).await?.0;
+        p.connected = true;
+        p.asked = true;
+        p.tls = "Windows TLS (asked per page)".into();
+        c
+    } else {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls12 = identity.is_some_and(|i| i.force_tls12 || crate::tokenauth::forced_tls12(&i.id));
+        let versions: &[&rustls::SupportedProtocolVersion] = if tls12 { &[&rustls::version::TLS12] } else { rustls::ALL_VERSIONS };
+        let b = ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(versions)?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(NoVerify(provider)));
+        let mut cfg = b.with_client_cert_resolver(match identity {
+            Some(i) => Arc::new(ProbeWith(i.ck.clone())) as Arc<dyn rustls::client::ResolvesClientCert>,
+            None => Arc::new(CertRequestProbe),
+        });
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        cfg.resumption = rustls::client::Resumption::disabled(); // a resumed session asks for nothing
+        let _turn = match identity {
+            Some(i) if i.kind != "pem" => Some(crate::tokenauth::handshake_turn(&i.id).await),
+            _ => None,
+        };
+        let name = ServerName::try_from(t.host.clone()).map_err(|_| anyhow!("invalid server name: {}", t.host))?;
+        let tls = TlsConnector::from(Arc::new(cfg)).connect(name, io).await?;
+        p.connected = true;
+        let s = tls.get_ref().1;
+        p.tls = match s.protocol_version() {
+            Some(rustls::ProtocolVersion::TLSv1_2) => "TLS 1.2".into(),
+            Some(rustls::ProtocolVersion::TLSv1_3) => "TLS 1.3".into(),
+            v => format!("{v:?}"),
+        };
+        p.cipher = s.negotiated_cipher_suite().map(|c| format!("{:?}", c.suite())).unwrap_or_default();
+        p.server = s.peer_certificates().and_then(|c| c.first()).map(|c| c.to_vec());
+        Box::new(tls)
+    };
+    let host = if t.port == 443 { t.host.clone() } else { format!("{}:{}", t.host, t.port) };
+    io.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+    io.flush().await?;
+    let mut r = tokio::io::BufReader::new(io);
+    let m = crate::http::read_response(&mut r, "GET").await?;
+    p.status = Some(m.head.status());
+    let (body, _) = crate::http::decode_body(&m.head, &m.raw[m.body_start..]);
+    let text = String::from_utf8_lossy(&body[..body.len().min(65_536)]).into_owned();
+    let low = text.to_ascii_lowercase();
+    if let Some(a) = low.find("<title").and_then(|i| low[i..].find('>').map(|j| i + j + 1)) {
+        p.title = low[a..].find("</title").map(|b| text[a..a + b].trim().chars().take(80).collect()).unwrap_or_default();
+    }
+    Ok(())
+}
+
+/// Presents one certificate and notes what the server asked for.
+#[derive(Debug)]
+struct ProbeWith(Arc<rustls::sign::CertifiedKey>);
+impl rustls::client::ResolvesClientCert for ProbeWith {
+    fn resolve(&self, roots: &[&[u8]], schemes: &[SignatureScheme]) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        CertRequestProbe.resolve(roots, schemes);
+        Some(self.0.clone())
+    }
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
 /// "sent “Training 7” issued by “…” (2 certificates in the chain)" + the usual problems.
 fn cert_summary(id: &crate::upstream::Identity) -> String {
     let n = id.chain.len();

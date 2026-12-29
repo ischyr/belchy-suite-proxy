@@ -114,13 +114,13 @@ const TITLES = {
   cache: ['Web cache', 'Cache poisoning (unkeyed inputs) & cache deception (path confusion) — safe cache-buster per probe'],
   guide: ['Guide', 'Every web vulnerability — what it is, how to spot and exploit it, plus headers, CWE and methodology'],
   settings: ['Settings', 'Listener, certificate, appearance and shortcuts'],
-  jwt: ['JWT Editor', 'Decode, edit and re-sign JSON Web Tokens'],
+  jwt: ['JWT Editor', 'Every JSON Web Token seen: decode, edit, re-sign, crack, and test which forged ones the server accepts'],
   organizer: ['Organizer', 'Parked requests with notes, kept out of the history noise'],
   dashboard: ['Dashboard', 'Engagement overview: traffic, findings, attack surface, coverage and running tasks'],
   wordlists: ['Wordlists', 'Payload & wordlist library for Intruder, Fuzzer and discovery'],
   bypasser: ['Bypasser', 'Try path & header tricks to bypass a 403/401 restriction'],
   jsrecon: ['JS analyzer', 'API calls, routes, GraphQL, flags and secrets in the JavaScript — and which were never requested'],
-  oauth: ['OAuth / OIDC', 'PKCE, the authorization-code flow, and token decoding'],
+  oauth: ['OAuth / OIDC', 'Walk through a login step by step, and test the return address, state and PKCE'],
   cors: ['CORS tester', 'Probe which Origins get reflected into Access-Control-Allow-*'],
   headers: ['Security headers & TLS', 'Per host: grade TLS, CSP, HSTS, cookies, CORS and framing, with the bypasses and how to fix them'],
   checklist: ['Testing checklist', 'OWASP WSTG + Top 10 methodology for this project: tick what you tested'],
@@ -130,7 +130,7 @@ const TITLES = {
   xxe: ['XXE workbench', 'Analyse the XML a request carries and build, send and inspect XXE payloads — including the text of a generated PDF'],
   help: ['Help', 'What every tool does, how to use it, and the keyboard shortcuts — searchable'],
   coverage: ['Coverage map', 'Every endpoint and what was tested on it: status per endpoint, coverage per host, ready for the report'],
-  apispec: ['API spec', 'An OpenAPI document built from what you browsed: endpoints, parameters, types, auth and examples'],
+  apispec: ['API spec', 'Compare the client’s API file with the traffic, crawl for more, find missing methods, call endpoints in order'],
   scanning: ['Scanning', 'Discovery: every web service in address ranges, and every URL of a web app (crawler + web archives)'],
   idor: ['IDOR watch', 'Passive IDOR detection: one test account receiving or asking for another account’s data, found in their own traffic'],
   autopilot: ['Autopilot', 'An AI agent works one parameter like you would in Repeater, within a budget and safe mode, and proves what it finds'],
@@ -287,6 +287,7 @@ function paletteActions() {
     { id: 'act:privacy', label: privacyOn() ? 'Turn the privacy screen off' : 'Privacy screen: blur cookies, tokens, names and addresses', hint: 'F8', ic: privacyOn() ? 'eye' : 'eyeoff', keywords: 'screen sharing screenshot demo hide redact blur mask client presentation record', action: () => setPrivacy() },
     { id: 'act:floatbar', label: floatBarOpen() ? 'Close the floating intercept bar' : 'Floating intercept bar', ic: 'intercept', keywords: 'float always on top mini bar overlay full screen browser forward drop held', action: () => setFloatBar() },
     { id: 'act:recent', label: 'Recently viewed…', hint: 'Ctrl+E', ic: 'history', keywords: 'recent jump list back last opened requests issues repeater tabs endpoints mru', action: () => setTimeout(openRecent, 0) },
+    { id: 'act:discover-all', label: 'Discover hidden parameters on every captured request', ic: 'braces', keywords: 'param miner hidden inputs queue all requests', action: () => go('params', 'params:many') },
     { id: 'act:jobs', label: 'Running jobs', hint: 'Alt+J', ic: 'activity', keywords: 'tasks attacks scans progress pause stop queue running', action: () => setTimeout(toggleJobs, 0) },
     ...(jobSummary().active ? [{ id: 'act:jobs-stop', label: 'Stop all jobs', ic: 'stop', danger: true, keywords: 'cancel abort attacks scans tasks everything', action: stopAllJobs }] : []),
     ...paneActions(),
@@ -552,6 +553,7 @@ async function init() {
   // "AI privacy…" from the status bar, the palette, the preview or the Ask page: Assistant › AI privacy
   on('ai-privacy:open', () => {
     show('assistant');
+    emit('assistant:panel', 'privacy');
     setTimeout(() => {
       const c = document.getElementById('ai-privacy-card');
       if (!c) return toast('AI privacy lives on the Assistant page, which this edition doesn’t include', 'info', 4000);

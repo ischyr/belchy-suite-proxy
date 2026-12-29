@@ -1,20 +1,20 @@
-// "<host> has requested that you identify yourself with a certificate" — the always-on-top prompt
+// "<host> has requested that you identify yourself with a certificate": the always-on-top prompt
 // Belchy opens when a site asks for a client certificate (mutual TLS / smartcard / USB token) and
 // none is configured. OK logs the token in (its PIN dialog opens in front of this window), then the
 // waiting connection continues with the certificate and the page loads in the browser.
 import { hydrateIcons } from './icons.js';
 import { initThemedSelects } from './select.js';
+import { invoke } from './api.js';
+import { certList, moduleSource, fileSource, isWindows, errText } from './certsource.js';
+import * as es from './emptystate.js';
 
-const T = window.__TAURI__;
-const invoke = (cmd, args) => T.core.invoke(cmd, args);
-const win = T.window.getCurrentWindow();
+const win = window.__TAURI__.window.getCurrentWindow();
 const host = (window.__CERTPICK__ && window.__CERTPICK__.host) || '';
 const $ = (id) => document.getElementById(id);
 
-let certs = [];
 let cas = [];
-let picked = null;
 let busy = false;
+let cur = null; // where the certificate comes from: store, token or file
 
 hydrateIcons();
 initThemedSelects();
@@ -25,95 +25,80 @@ function status(text, kind = '') {
   $('status').className = 'cp-status' + (kind ? ' ' + kind : '');
 }
 
-// a certificate whose issuer is one of the CAs the server accepts is the likely right one
-const matches = (c) => cas.length > 0 && cas.some((ca) => ca && c.issuer && ca.toLowerCase() === c.issuer.toLowerCase());
-
-function select(c) {
-  picked = c;
-  document.querySelectorAll('.cp-item').forEach((el) => el.classList.toggle('on', el.dataset.id === c.id));
-  $('details').hidden = false;
-  $('d-subject').textContent = c.subject || '—';
-  $('d-serial').textContent = c.serial || '—';
-  $('d-valid').textContent = `${c.not_before || '?'}  →  ${c.not_after || '?'}`;
-  $('d-issuer').textContent = c.issuer || '—';
-  $('d-algo').textContent = c.algo || '—';
-  $('d-store').textContent = c.store || '—';
-  $('ok').disabled = busy;
+function details(c) {
+  $('details').hidden = !c;
+  if (c) {
+    const put = (id, v) => { $(id).textContent = v || '—'; };
+    put('d-subject', c.subject);
+    put('d-serial', c.serial);
+    put('d-valid', `${c.not_before || '?'} to ${c.not_after || '?'}`);
+    put('d-issuer', c.issuer);
+    put('d-algo', c.algo);
+    put('d-store', c.store);
+  }
+  buttons();
 }
 
-function render() {
-  const list = $('list');
-  list.textContent = '';
-  picked = null;
-  $('details').hidden = true;
-  $('ok').disabled = true;
-  if (!certs.length) {
-    const e = document.createElement('div');
-    e.className = 'cp-empty';
-    e.textContent = 'No certificates with a private key were found. Plug in the token (SafeNet / Thales, smartcard), wait until Windows shows it, then Refresh.';
-    list.append(e);
-    return;
-  }
-  // the server's acceptable CAs first, then by expiry (newest first)
-  const sorted = [...certs].sort((a, b) => (matches(b) - matches(a)) || String(b.not_after).localeCompare(String(a.not_after)));
-  for (const c of sorted) {
-    const row = document.createElement('button');
-    row.className = 'cp-item';
-    row.dataset.id = c.id;
-    const name = document.createElement('div');
-    name.className = 'cp-name';
-    name.textContent = c.subject || '(no subject)';
-    if (c.serial) {
-      const sn = document.createElement('span');
-      sn.className = 'cp-sn mono';
-      sn.textContent = `[${c.serial}]`;
-      name.append(' ', sn);
-    }
-    const meta = document.createElement('div');
-    meta.className = 'cp-meta';
-    meta.textContent = `${c.issuer || '—'} · ${c.algo || ''} · expires ${c.not_after || '—'} · ${c.store || ''}`;
-    row.append(name, meta);
-    if (matches(c)) {
-      const tag = document.createElement('span');
-      tag.className = 'cp-tag';
-      tag.textContent = 'accepted by the site';
-      row.append(tag);
-    }
-    row.addEventListener('click', () => select(c));
-    row.addEventListener('dblclick', () => { select(c); ok(); });
-    list.append(row);
-  }
-  select(sorted[0]);
+const opts = { cas: () => cas, onPick: details, onUse: () => ok() };
+const list = certList(opts);
+const store = { el: list.el, load, ready: () => !!list.picked };
+const token = moduleSource(opts);
+const file = fileSource({ onPick: buttons });
+
+function buttons() {
+  $('ok').disabled = busy || !cur || !cur.ready();
+  $('decline').disabled = $('refresh').disabled = busy;
+}
+
+function use(src) {
+  cur = src;
+  $('source').replaceChildren(src.el);
+  document.querySelectorAll('#sources button').forEach((b) => b.classList.toggle('on', { store, token, file }[b.dataset.s] === src));
+  $('refresh').hidden = src === file;
+  $('tls12row').hidden = src === file;
+  status('');
+  details(src === store ? list.picked : null);
+}
+
+async function prompt() {
+  const p = await invoke('clientcert_prompt', { host });
+  cas = p.cas || [];
+  $('cas').hidden = !cas.length;
+  $('cas').textContent = cas.length ? `It accepts certificates from: ${cas.join(', ')}` : '';
+  if (!p.pending) status('This request is no longer waiting (it took too long). Your choice counts for the next one: reload the page after OK.', 'warn');
+  return p;
 }
 
 async function load() {
   status('');
+  list.note(es.busy('', 'Reading your certificates…'));
   try {
-    const p = await invoke('clientcert_prompt', { host });
-    cas = p.cas || [];
-    certs = p.certs || [];
-    if (!p.pending) status('This request is no longer waiting (it timed out). Your choice still applies to the next request — reload the page after OK.', 'warn');
-    render();
+    list.set((await prompt()).certs, es.done('No certificates with a private key', 'Plug the token in, wait until Windows shows it, then refresh. Or use its module, or a file.', 'key'));
   } catch (e) {
-    status(String(e), 'err');
+    list.note(es.done('The certificates can’t be read', errText(e), 'alert'));
   }
 }
 
 async function ok() {
-  if (!picked || busy) return;
+  if (busy || !cur.ready()) return;
   busy = true;
-  for (const b of ['ok', 'decline', 'refresh']) $(b).disabled = true;
-  status(/token|smart ?card|safenet|gemalto|thales|etoken|yubi/i.test(picked.store || '')
+  buttons();
+  const tls12Only = cur !== file && $('tls12').checked;
+  const picked = cur === store ? list.picked : null;
+  status(cur === file ? 'Reading the file…' : cur === token ? 'Logging in to the token…' : /token|smart ?card|safenet|gemalto|thales|etoken|yubi/i.test(picked.store || '')
     ? 'Logging in to the token… enter its PIN in the token window (e.g. SafeNet “Token Logon”).'
     : 'Using the certificate…', 'busy');
+  let rule = null;
   try {
-    await invoke('clientcert_choose', { host, thumbprint: picked.id, remember: $('remember').value, tls12Only: $('tls12').checked });
-    status('Done — the page continues in your browser.', 'ok');
+    if (!picked) rule = await cur.rule(host, { tls12Only });
+    await invoke('clientcert_choose', { host, thumbprint: picked ? picked.id : '', rule, remember: $('remember').value, tls12Only });
+    status('Done. The page continues in your browser.', 'ok');
     // the backend closes this window
   } catch (e) {
-    status(String(e), 'err');
+    if (rule && rule.file) await invoke('client_cert_delete', { file: rule.file }).catch(() => {});
+    status(errText(e), 'err');
     busy = false;
-    for (const b of ['ok', 'decline', 'refresh']) $(b).disabled = false;
+    buttons();
   }
 }
 
@@ -124,13 +109,23 @@ async function decline() {
   try { await win.close(); } catch { /* ignore */ }
 }
 
+document.querySelectorAll('#sources button').forEach((b) => b.addEventListener('click', () => {
+  const src = { store, token, file }[b.dataset.s];
+  if (busy || src === cur) return;
+  use(src);
+  if (src !== store) src.load();
+}));
+document.querySelector('#sources [data-s="store"]').hidden = !isWindows;
 $('ok').addEventListener('click', ok);
 $('decline').addEventListener('click', decline);
-$('refresh').addEventListener('click', load);
+$('refresh').addEventListener('click', () => cur.load());
 $('tb-close').addEventListener('click', decline);
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') ok();
-  else if (e.key === 'Escape') decline();
+  if (e.key === 'Escape') decline();
+  // Enter on another button presses that button
+  else if (e.key === 'Enter' && !(e.target.closest('button') && !e.target.closest('.cp-item')) && !document.querySelector('.modal-overlay')) { e.preventDefault(); ok(); }
 });
 
-load();
+use(isWindows ? store : token);
+if (cur === store) load();
+else { prompt().catch(() => {}); token.load(); }

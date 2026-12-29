@@ -1,7 +1,8 @@
 // AI Assistant: chat with an LLM (OpenAI / ChatGPT, DeepSeek, Ollama, LM Studio or any OpenAI-
 // compatible endpoint) that can read Belchy's traffic through tools. Guide mode only advises
 // (and writes ready-to-send requests); Agent mode also sends requests itself — every one lands in
-// History (magenta) and appears here as a live card, optionally approved one by one.
+// History (magenta) and appears here as a live step, optionally approved one by one.
+// The panel on the right (provider, limits, notes, privacy, usage) is aipanel.js.
 import { h, esc, toast, statusClass, contextMenu, confirmDialog, formDialog, modal, split, copyText, debounce } from '../util.js';
 import { iconEl } from '../icons.js';
 import { invoke, listen } from '../api.js';
@@ -9,35 +10,28 @@ import { on, emit, state } from '../store.js';
 import { pget, pset } from '../pstore.js';
 import { createMessagePane } from '../editor.js';
 import { highlightHttp, highlightCode } from '../highlight.js';
-import { sendRequestToRepeater, addToScope, draftCheck } from '../actions.js';
-import { privacyCard } from '../aiprivacy.js';
+import { sendRequestToRepeater, sendToAssistant, addToScope, draftCheck, saveText } from '../actions.js';
+import { createPanel, fmtTok, fmtUsd, scopeHosts } from '../aipanel.js';
 
-const PROVIDERS = [
-  ['openai', 'OpenAI (ChatGPT)', 'GPT-4o, GPT-4.1, o-series… needs an API key from platform.openai.com'],
-  ['deepseek', 'DeepSeek', 'deepseek-chat / deepseek-reasoner — key from platform.deepseek.com'],
-  ['ollama', 'Ollama (local)', 'Runs on your machine — `ollama serve`, no key needed'],
-  ['lmstudio', 'LM Studio (local)', 'Start the local server in LM Studio, no key needed'],
-  ['custom', 'Custom (OpenAI-compatible)', 'OpenRouter, Groq, Together, vLLM, LocalAI… any /v1/chat/completions'],
-];
-const LOCAL = new Set(['ollama', 'lmstudio']);
 const MAX_CHATS = 40;
 const MAX_ATTACH_CHARS = 9000;
 
-let cfg = null;
 let chats = [];
 let cur = null;
-let running = null; // { run, chatId, bubble, text, reasoning, cards: Map, requests }
+let running = null; // { run, chat, box, bubble, text, reasoning, cards, approvals, requests, … }
 let attachments = [];
-let root, chatListEl, logEl, inputEl, sendBtn, stopBtn, chipsEl, modeSeg, modelPill, runInfo;
+let editing = null; // the index of the user message being written again
+let find = '';
+let root, view, panel, chatListEl, findEl, logEl, jumpBtn, inputEl, sendBtn, chipsEl, editBar, modeSeg, modelPill, liveBtn, panelBtn, statusEl, footLeft, footRight;
 // Auto-scroll "sticks" to the bottom only while the user is already there. Once they scroll up to
 // read history, it stays put (even as the agent keeps streaming) until they scroll back down.
 let stickBottom = true;
-let sideEls = {};
 
 // ---------------------------------------------------------------------------- persistence
 
 function persist() {
-  pset('assistant', { chats: chats.slice(0, MAX_CHATS), current: cur ? cur.id : null });
+  const keep = chats.length <= MAX_CHATS ? chats : [...chats].sort((a, b) => (b.pin ? 1 : 0) - (a.pin ? 1 : 0) || (b.updated || 0) - (a.updated || 0)).slice(0, MAX_CHATS);
+  pset('assistant', { chats: keep, current: cur ? cur.id : null });
 }
 
 function newChat(mode) {
@@ -48,13 +42,31 @@ function newChat(mode) {
   return c;
 }
 
+/** Keeps what was typed with the chat it was typed in. */
+function stashDraft() {
+  if (cur && editing == null) cur.draft = inputEl.value;
+}
+
 function selectChat(c) {
-  if (running && running.chatId !== c.id) toast('The assistant is still working in another chat', 'info');
-  cur = c;
+  if (c !== cur) {
+    stashDraft();
+    editing = null;
+    cur = c;
+    inputEl.value = c.draft || '';
+  }
   persist();
   renderChats();
   renderMode();
+  renderEditBar();
   renderLog(true);
+  autoGrow();
+  inputEl.focus();
+}
+
+function startChat() {
+  // one empty chat is enough
+  const empty = chats.find((c) => !c.messages.length && !c.draft);
+  selectChat(empty && empty !== cur ? empty : cur && !cur.messages.length ? cur : newChat());
 }
 
 // ---------------------------------------------------------------------------- markdown (safe)
@@ -210,9 +222,6 @@ function relTime(ms) {
   return new Date(ms).toLocaleDateString();
 }
 
-function scopeHosts() {
-  return (state.settings?.scope || []).filter((s) => s && !s.startsWith('!'));
-}
 
 // ---------------------------------------------------------------------------- tool cards
 
@@ -364,6 +373,43 @@ function approvalCard(ev) {
   return card;
 }
 
+// ---------------------------------------------------------------------------- steps
+
+/** Look-ups and requests in a row, as one list. Long ones fold to a line that sums them up. */
+function stepsGroup(live) {
+  const list = h('div', { class: 'ai-steps-list' });
+  const label = h('span', { class: 'ai-steps-label' });
+  const hint = h('span', { class: 'ai-dim' });
+  const head = h('button', { class: 'ai-steps-head', type: 'button', onclick: () => { g.classList.toggle('open'); update(); } }, iconEl('chevron', 'ai-chev'), label, h('span', { class: 'spacer' }), hint);
+  const g = h('div', { class: 'ai-steps' + (live ? ' live' : '') }, head, list);
+  const update = () => {
+    const cards = [...list.children].filter((x) => x._name);
+    const sent = cards.filter((x) => x._name === 'http_request').length;
+    const bad = cards.filter((x) => x.classList.contains('err')).length;
+    const reads = cards.length - sent;
+    const some = [sent ? `${sent} request${sent === 1 ? '' : 's'}` : '', reads ? `${reads} look-up${reads === 1 ? '' : 's'}` : '', bad ? `${bad} failed` : ''].filter(Boolean);
+    label.textContent = some.join(' · ') || 'Reasoning';
+    g.classList.toggle('few', list.children.length <= (g.classList.contains('live') ? 3 : 4));
+    hint.textContent = g.classList.contains('open') ? 'Show less' : g.classList.contains('live') ? 'Show all' : 'Show steps';
+  };
+  g.add = (el) => { list.append(el); update(); };
+  g.update = update;
+  g.finish = (fold) => {
+    g.classList.remove('live');
+    if (!fold || list.querySelector('.ai-tool.open')) g.classList.add('open');
+    update();
+  };
+  return g;
+}
+
+/** Findings and saved checks stand on their own; everything else joins the list above it. */
+function addStep(content, el, live) {
+  if (el._name === 'report_finding' || el._name === 'save_check') { content.append(el); return; }
+  let g = content.lastElementChild;
+  if (!g || !g.classList.contains('ai-steps')) { g = stepsGroup(live); content.append(g); }
+  g.add(el);
+}
+
 // ---------------------------------------------------------------------------- chat log rendering
 
 function bubble(role) {
@@ -382,17 +428,55 @@ function thinkBlock(text, live) {
   return d;
 }
 
+const act = (icon, label, tip, fn) => h('button', { class: 'ai-act', type: 'button', title: tip, onclick: fn }, iconEl(icon), label);
+
+/** Index of the user message that message `i` answers. */
+function askedAt(chat, i) {
+  while (i >= 0 && chat.messages[i].role !== 'user') i--;
+  return i;
+}
+
+/** The line under an answer: what it took, copy, ask again. `from`..`to`: its messages. */
+function answerFoot(chat, from, to) {
+  const part = chat.messages.slice(from, to);
+  const text = part.filter((m) => m.role === 'assistant' && m.content).map((m) => m.content).join('\n\n');
+  const m = part.map((x) => x._meta).filter(Boolean).pop();
+  const last = !chat.messages.slice(to).some((x) => x.role === 'user');
+  const facts = m ? [m.model, m.ms >= 1000 ? fmtTime(m.ms) : '', m.requests ? `${m.requests} request${m.requests === 1 ? '' : 's'}` : '', m.tokens ? `${m.estimated ? '≈ ' : ''}${fmtTok(m.tokens)} tokens` : '', m.cost ? fmtUsd(m.cost) : ''].filter(Boolean) : [];
+  return h('div', { class: 'ai-foot' + (last ? ' last' : '') },
+    facts.length ? h('span', { class: 'ai-foot-meta', title: m.at ? new Date(m.at).toLocaleString() : '' }, facts.join(' · ')) : null,
+    text ? act('copy', 'Copy', 'Copy this answer as Markdown', () => { copyText(text); toast('Answer copied', 'ok', 1400); }) : null,
+    last ? act('refresh', 'Ask again', 'Replace this answer with a new one', () => askAgain(chat)) : null);
+}
+
+function userBubble(m, i) {
+  const b = bubble('user');
+  const text = m._display != null ? m._display : m.content;
+  b._content.append(h('div', { class: 'ai-user-text' }, text));
+  if (m._attach && m._attach.length) b._content.append(h('div', { class: 'ai-attached' }, m._attach.map((a) => h('span', { class: 'ai-chip-att' }, iconEl('file'), h('span', { class: 'ai-chip-t' }, a)))));
+  b.title = m._at ? new Date(m._at).toLocaleString() : '';
+  b.prepend(h('div', { class: 'ai-user-acts' },
+    act('copy', '', 'Copy', () => { copyText(text); toast('Copied', 'ok', 1200); }),
+    act('edit', '', 'Edit and send again', () => startEdit(i))));
+  return b;
+}
+
+function noticeEl(m, last) {
+  const error = m.kind === 'error';
+  const t = m.text || '';
+  const acts = [];
+  if (last && !running) {
+    if (error) acts.push(h('button', { class: 'btn sm', onclick: () => askAgain(cur) }, iconEl('refresh'), 'Try again'));
+    else if (/step limit|^Stopped/.test(t)) acts.push(h('button', { class: 'btn sm', onclick: () => ask('Continue where you stopped.') }, iconEl('play'), 'Continue'));
+  }
+  if (error && /budget/i.test(t)) acts.push(h('button', { class: 'btn sm', onclick: () => panel.open('usage', 'usd') }, 'Raise the budget'));
+  else if (error && /privacy|never-send|local models/i.test(t)) acts.push(h('button', { class: 'btn sm', onclick: () => panel.open('privacy') }, 'AI privacy'));
+  else if (error && last) acts.push(h('button', { class: 'btn ghost sm', onclick: () => panel.open('setup', 'model') }, 'Provider settings'));
+  return h('div', { class: `ai-notice ${m.kind || ''}` }, iconEl(error ? 'alert' : 'spark'), h('span', { class: 'ai-notice-t' }, t), acts.length ? h('div', { class: 'ai-notice-a' }, acts) : null);
+}
+
 function welcome() {
   const hosts = scopeHosts();
-  const host = hosts[0] ? hosts[0].replace(/^\*\./, '') : null;
-  const ideas = [
-    ['history', 'Review my traffic', 'Look through what I have captured so far and tell me the most promising things to test first, with reasons.', 'guide'],
-    ['sitemap', 'Map the attack surface', 'Build a picture of the application from the site map and JS recon: list the interesting endpoints, parameters and functionality, grouped by risk.', 'guide'],
-    ['key', 'Access-control candidates', 'Find endpoints in history that take object IDs or user identifiers and are good IDOR / broken-access-control candidates. Explain how to test each.', 'guide'],
-    ['crosshair', host ? `Enumerate ${host}` : 'Enumerate a target', host ? `Enumerate https://${host} — discover content and API endpoints, identify the tech stack, and probe the most promising inputs for common vulnerabilities. Report anything you confirm.` : 'Enumerate https://TARGET — discover content and API endpoints, identify the tech stack, and probe the most promising inputs for common vulnerabilities.', 'agent'],
-    ['bug', 'Hunt for injection', 'Pick the parameters most likely to be injectable from my traffic and test them for SQLi, XSS, SSTI and command injection with minimal payloads.', 'agent'],
-    ['shieldcheck', 'Explain the issues', 'Go through the issues Belchy has found, tell me which ones are real and exploitable, and how to confirm them.', 'guide'],
-  ];
   const hist = state.rows.length;
   return h('div', { class: 'ai-welcome' },
     h('div', { class: 'ai-welcome-head' },
@@ -401,56 +485,75 @@ function welcome() {
         `${hist.toLocaleString()} request${hist === 1 ? '' : 's'} in History`,
         h('span', { class: 'ai-sep' }, '·'),
         hosts.length ? `scope: ${hosts.slice(0, 3).join(', ')}${hosts.length > 3 ? ` +${hosts.length - 3}` : ''}` : 'scope is empty')),
-    !cfgReady() && h('div', { class: 'ai-setup-hint' },
-      h('span', {}, 'No provider configured. Add an OpenAI or DeepSeek key, or point it at a local Ollama / LM Studio server.'),
-      h('button', { class: 'btn sm', onclick: () => sideEls.base?.focus() }, 'Configure')),
-    h('div', { class: 'ai-sugg-label' }, 'Suggestions'),
-    h('div', { class: 'ai-sugg' }, ideas.map(([ic, title, prompt, mode]) =>
-      h('button', { class: 'ai-sugg-row', title: prompt, onclick: () => { setMode(mode); inputEl.value = prompt; autoGrow(); inputEl.focus(); } },
-        iconEl(ic),
-        h('span', { class: 'ai-sugg-title' }, title),
-        h('span', { class: 'ai-sugg-text' }, prompt),
-        h('span', { class: `ai-mode-tag ${mode}` }, mode)))));
+    panel.cfg() && !panel.ready() && h('div', { class: 'ai-setup-hint' },
+      h('span', {}, 'No model is set up yet. Add an OpenAI or DeepSeek key, or use a local Ollama or LM Studio server.'),
+      h('button', { class: 'btn sm primary', onclick: () => panel.open('setup', 'provider') }, 'Set up')),
+    h('div', { class: 'ai-sugg-label' }, 'Start with'),
+    h('div', { class: 'ai-sugg' }, builtinPrompts().map((x) =>
+      h('button', { class: 'ai-sugg-row', title: x.text, onclick: () => usePrompt(x) },
+        iconEl(x.icon),
+        h('span', { class: 'ai-sugg-title' }, x.title),
+        h('span', { class: 'ai-sugg-text' }, x.text),
+        h('span', { class: `ai-mode-tag ${x.mode}` }, x.mode)))));
 }
 
 function renderLog(toBottom = false) {
+  const live = running && running.chat === cur;
   // a full rebuild resets the scroll position, so remember where the user was first
   const keep = toBottom || stickBottom;
   // only read when it is needed: reading it forces a layout (costly right as the page appears)
   const prevTop = keep || !cur || !cur.messages.length ? 0 : logEl.scrollTop;
+  // reading inside the answer that just ended: its steps fold away above, so hold on to the end
+  const box = keep ? null : logEl.querySelector('.ai-livebox');
+  const below = box && box.firstElementChild && logEl.scrollTop > box.firstElementChild.offsetTop - logEl.offsetTop ? distFromBottom() : null;
   logEl.textContent = '';
   if (!cur || !cur.messages.length) {
     logEl.append(welcome());
     stickBottom = true;
+    renderJump();
     return;
   }
   const cards = new Map();
-  let lastBot = null;
-  for (const m of cur.messages) {
+  const all = cur.messages;
+  let bot = null;
+  let from = 0;
+  const close = (to) => {
+    if (!bot) return;
+    bot.querySelectorAll('.ai-steps').forEach((g) => g.finish(true));
+    if (!(live && to === all.length)) bot._content.append(answerFoot(cur, from, to));
+    bot = null;
+  };
+  all.forEach((m, i) => {
     if (m.role === 'user') {
-      const b = bubble('user');
-      b._content.append(h('div', { class: 'ai-user-text' }, m._display != null ? m._display : m.content));
-      if (m._attach && m._attach.length) b._content.append(h('div', { class: 'ai-attached' }, m._attach.map((a) => h('span', { class: 'ai-chip-att' }, iconEl('file'), a))));
-      logEl.append(b);
-      lastBot = null;
+      close(i);
+      logEl.append(userBubble(m, i));
     } else if (m.role === 'assistant') {
-      const b = lastBot || bubble('bot');
-      if (!lastBot) logEl.append(b);
-      lastBot = b;
-      if (m._reasoning) b._content.append(thinkBlock(m._reasoning, false));
-      if (m.content) { const t = h('div', { class: 'ai-md' }); renderMarkdown(t, m.content); b._content.append(t); }
-      for (const c of m.tool_calls || []) { const card = toolCard(c); cards.set(c.id, card); b._content.append(card); }
+      if (!bot) { bot = bubble('bot'); from = i; logEl.append(bot); }
+      const calls = m.tool_calls || [];
+      if (m._reasoning) { const t = thinkBlock(m._reasoning, false); if (calls.length && !m.content) addStep(bot._content, t); else bot._content.append(t); }
+      if (m.content) { const t = h('div', { class: 'ai-md' }); renderMarkdown(t, m.content); bot._content.append(t); }
+      for (const c of calls) { const card = toolCard(c); cards.set(c.id, card); addStep(bot._content, card); }
     } else if (m.role === 'tool') {
       let r;
       try { r = JSON.parse(m.content); } catch { r = { error: m.content }; }
       fillToolCard(cards.get(m.tool_call_id), r);
     } else if (m.role === 'ui') {
-      logEl.append(h('div', { class: `ai-notice ${m.kind || ''}` }, iconEl(m.kind === 'error' ? 'alert' : 'spark'), h('span', {}, m.text)));
-      lastBot = null;
+      close(i);
+      logEl.append(noticeEl(m, i === all.length - 1));
     }
-  }
+  });
+  close(all.length);
+  if (live) logEl.append(running.box);
   if (keep) toBottomNow();
+  else if (below != null) setTop(logEl.scrollHeight - logEl.clientHeight - below - footSpace());
   else setTop(prevTop); // preserve the reading position (and stay detached)
+  renderJump();
+}
+
+/** What the line under the last answer added to the end of the log. */
+function footSpace() {
+  const f = logEl.querySelector('.ai-foot.last');
+  return f && f.previousElementSibling ? f.getBoundingClientRect().bottom - f.previousElementSibling.getBoundingClientRect().bottom : 0;
 }
 
 // ---- follow-the-output scrolling -------------------------------------------------------------
@@ -459,10 +562,11 @@ function renderLog(toBottom = false) {
 // position threshold kept the log stuck and the next streamed chunk snapped it back down.
 let lastTop = 0;
 function setTop(v) { logEl.scrollTop = v; lastTop = logEl.scrollTop; } // programmatic: remember, so it isn't read as a user scroll
-function toBottomNow() { stickBottom = true; setTop(logEl.scrollHeight); }
+function toBottomNow() { stickBottom = true; setTop(logEl.scrollHeight); renderJump(); }
 // follow the output only while attached; once the user scrolled up, leave them where they are
 function stick() { if (stickBottom) setTop(logEl.scrollHeight); }
 function distFromBottom() { return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight; }
+function renderJump() { jumpBtn.hidden = stickBottom || !cur || !cur.messages.length; if (running && running.waiting) renderStatus(); }
 function onLogScroll() {
   const top = logEl.scrollTop;
   // moved UP by the user (wheel, scrollbar drag, keys, touch) → detach. Our own scrolls only ever
@@ -473,14 +577,17 @@ function onLogScroll() {
   // user's first wheel notch up — reading "at the bottom" would re-attach and yank them back down.
   else if (top > lastTop + 1 && distFromBottom() <= 24) stickBottom = true;
   lastTop = top;
+  renderJump();
 }
 // wheel down while already at the very bottom produces no scroll event: re-attach from the wheel too
 function onLogWheel(e) {
-  if (e.deltaY < 0) stickBottom = false; // fires before the smooth-scroll animation even starts
-  else if (e.deltaY > 0) requestAnimationFrame(() => { if (distFromBottom() <= 24) stickBottom = true; });
+  if (e.deltaY < 0 && logEl.scrollHeight > logEl.clientHeight + 2) stickBottom = false; // fires before the smooth-scroll animation even starts
+  else if (e.deltaY > 0) requestAnimationFrame(() => { if (distFromBottom() <= 24) { stickBottom = true; renderJump(); } });
 }
 
 // ---------------------------------------------------------------------------- run events
+// The running answer is built in its own box. It keeps filling while another chat is open and is
+// put back when the user returns, so nothing (above all: no request waiting for an OK) gets lost.
 
 function liveBubble() {
   if (!running.bubble) {
@@ -490,7 +597,7 @@ function liveBubble() {
     running.thinkEl = null;
     running.text = '';
     running.reasoning = '';
-    logEl.append(running.bubble);
+    running.box.append(running.bubble);
   }
   return running.bubble;
 }
@@ -506,67 +613,112 @@ const paint = () => {
       if (!running.mdEl) { running.mdEl = h('div', { class: 'ai-md' }); running.bubble._content.append(running.mdEl); }
       renderMarkdown(running.mdEl, running.text);
     }
-    stick();
+    if (running.chat === cur) stick();
   });
 };
 
+function endThinking() {
+  if (!running.thinkEl) return;
+  running.thinkEl.classList.remove('live');
+  running.thinkEl._pre.textContent = running.reasoning;
+  running.thinkEl.querySelector('summary').textContent = 'Reasoning';
+}
+
+function activity(text) {
+  if (running.doing === text) return;
+  running.doing = text;
+  renderStatus();
+}
+
 function onEvent(ev) {
-  if (!running || ev.run !== running.run || running.chatId !== (cur && cur.id)) return;
-  logEl.querySelector('.ai-typing')?.remove();
+  if (!running || ev.run !== running.run) return;
+  running.box.querySelector('.ai-typing')?.remove();
   switch (ev.kind) {
     case 'delta':
       liveBubble();
-      if (running.thinkEl) { running.thinkEl.classList.remove('live'); running.thinkEl.querySelector('summary').textContent = 'Reasoning'; }
+      endThinking();
       running.text += ev.text;
+      activity('Writing the answer');
       paint();
       break;
     case 'reasoning':
       liveBubble();
-      if (!running.thinkEl) { running.thinkEl = thinkBlock('', true); running.bubble._content.prepend(running.thinkEl); }
+      if (!running.thinkEl) { running.thinkEl = thinkBlock('', true); running.bubble._content.append(running.thinkEl); }
       running.reasoning += ev.text;
+      activity('Thinking');
       paint();
+      break;
+    case 'step':
+      running.step = ev.step;
+      running.max = ev.max;
       break;
     case 'turn': {
       const b = liveBubble();
-      if (running.thinkEl) { running.thinkEl.classList.remove('live'); running.thinkEl.querySelector('summary').textContent = 'Reasoning'; }
-      if (running.text && running.mdEl) renderMarkdown(running.mdEl, running.text);
-      for (const c of ev.message.tool_calls || []) { const card = toolCard(c); running.cards.set(c.id, card); b._content.append(card); }
-      b.classList.remove('live');
-      // the next turn streams into the same visual reply until a tool round-trip ends
+      const calls = ev.message.tool_calls || [];
+      endThinking();
+      if (running.text) {
+        if (!running.mdEl) { running.mdEl = h('div', { class: 'ai-md' }); b._content.append(running.mdEl); }
+        renderMarkdown(running.mdEl, running.text);
+      } else if (running.thinkEl && calls.length) {
+        const t = running.thinkEl;
+        t.remove();
+        addStep(b._content, t, true);
+      }
+      for (const c of calls) { const card = toolCard(c); running.cards.set(c.id, card); addStep(b._content, card, true); }
+      // the next turn streams into the same visual reply
       running.mdEl = null; running.thinkEl = null; running.text = ''; running.reasoning = '';
-      if (!(ev.message.tool_calls || []).length) running.bubble = null;
+      activity(calls.length ? 'Working' : 'Finishing');
       break;
     }
-    case 'tool_call':
+    case 'tool_call': {
+      const card = running.cards.get(ev.id);
+      if (card) activity(ev.name === 'http_request' ? `Sending ${(card._args.method || 'GET').toUpperCase()} ${card._args.url || ''}` : (card.querySelector('.ai-tool-label')?.textContent || ev.name));
       break;
-    case 'tool_result':
-      fillToolCard(running.cards.get(ev.id), ev.result);
-      if (ev.name === 'http_request' && !ev.result.error) { running.requests++; renderRunInfo(); }
+    }
+    case 'tool_result': {
+      const card = running.cards.get(ev.id);
+      fillToolCard(card, ev.result);
+      card?.closest('.ai-steps')?.update();
+      if (ev.name === 'http_request' && !ev.result.error) running.requests++;
       if (ev.name === 'report_finding' && !ev.result.error) toast('The assistant reported a finding', 'ok');
       if (ev.name === 'save_check' && ev.result.ok) { emit('checks-changed'); toast(`The assistant saved check ${ev.result.id}`, 'ok'); }
+      activity('Thinking');
       break;
+    }
     case 'approve': {
       const card = approvalCard(ev);
       running.approvals.set(ev.id, card);
-      const host = running.cards.get(ev.id);
-      if (host) host.after(card); else logEl.append(card);
+      running.waiting = ev;
+      running.box.append(card);
+      renderStatus();
+      renderChats();
+      if (!root.classList.contains('active') || running.chat !== cur) toast(`The assistant asks before sending ${ev.method} ${ev.url}`, 'info', 9000, { label: 'Show', onClick: showWaiting });
       break;
     }
     case 'approved': {
       const card = running.approvals.get(ev.id);
+      running.waiting = null;
       if (card) {
         card.classList.add('done', ev.decision === 'deny' ? 'denied' : 'allowed');
         card.querySelector('.ai-approve-state').textContent = ev.decision === 'deny' ? 'denied' : ev.decision === 'all' ? 'allowed (and all further)' : 'allowed';
         setTimeout(() => card.remove(), ev.decision === 'deny' ? 2500 : 900);
       }
+      renderStatus();
+      renderChats();
       break;
     }
     case 'notice':
-      logEl.append(h('div', { class: 'ai-notice' }, iconEl('spark'), h('span', {}, ev.text)));
-      running.bubble = null;
+      running.notices.push(ev.text);
       break;
   }
-  stick();
+  if (running.chat === cur) stick();
+}
+
+function showWaiting() {
+  if (!running) return;
+  emit('navigate', 'assistant');
+  if (cur !== running.chat) selectChat(running.chat);
+  toBottomNow();
 }
 
 // ---------------------------------------------------------------------------- sending
@@ -579,43 +731,85 @@ function buildAttachment(a) {
   return out;
 }
 
-async function send() {
-  if (running) return;
-  if (!cfgReady()) {
-    // the config may have changed elsewhere since the page loaded
-    try { cfg = await invoke('assistant_config'); renderSide(); } catch { /* keep the old one */ }
+async function canRun() {
+  if (running) {
+    if (running.chat === cur) toast('Still working on the last question. Stop it first, or wait.', 'info');
+    else toast(`The assistant is still working in “${running.chat.title}”`, 'info', 5000, { label: 'Go there', onClick: () => running && selectChat(running.chat) });
+    return false;
   }
-  if (!cfgReady()) { toast('Set up an AI provider first (right panel)', 'error'); sideEls.base?.focus(); return; }
+  // the config may have changed elsewhere since the page loaded
+  if (!panel.ready()) { try { await panel.loadConfig(); } catch { /* keep the old one */ } }
+  if (panel.ready()) return !running;
+  toast('Set up an AI model first', 'error');
+  panel.open('setup', 'provider');
+  return false;
+}
+
+async function send() {
   let text = inputEl.value.trim();
   if (!text && !attachments.length) return;
+  if (!(await canRun())) return;
   if (!text) text = 'What should I test on this request? Be specific about parameters and payloads.';
-  if (!cur) cur = newChat();
-  const content = attachments.length ? `${text}\n\n${attachments.map(buildAttachment).join('\n\n')}` : text;
-  const msg = { role: 'user', content, _display: text, _attach: attachments.map((a) => a.label) };
-  cur.messages.push(msg);
-  if (cur.title === 'New chat') cur.title = text.replace(/\s+/g, ' ').slice(0, 60);
-  cur.updated = Date.now();
+  let kept = '';
+  let keptNames = [];
+  if (editing != null && cur && cur.messages[editing]) {
+    // the requests attached to the old message stay attached
+    const old = cur.messages[editing];
+    if (old._display != null && old.content.startsWith(old._display)) kept = old.content.slice(old._display.length);
+    keptNames = old._attach || [];
+    cur.messages.length = editing;
+  }
+  editing = null;
+  const added = attachments;
   attachments = [];
-  renderChips();
   inputEl.value = '';
+  if (cur) delete cur.draft;
+  renderChips();
+  renderEditBar();
   autoGrow();
+  ask(text, kept + (added.length ? `\n\n${added.map(buildAttachment).join('\n\n')}` : ''), [...keptNames, ...added.map((a) => a.label)]);
+}
+
+/** Adds a question to the open chat and answers it. */
+async function ask(text, context = '', names = []) {
+  if (!(await canRun())) return;
+  if (!cur) cur = newChat();
+  cur.messages.push({ role: 'user', content: text + context, _display: text, _attach: names, _at: Date.now() });
+  if (cur.title === 'New chat') cur.title = text.replace(/\s+/g, ' ').slice(0, 60);
+  answer(cur);
+}
+
+/** Drops the last answer (or error) and asks the same question again. */
+async function askAgain(chat) {
+  if (!(await canRun())) return;
+  const i = askedAt(chat, chat.messages.length - 1);
+  if (i < 0) return;
+  chat.messages.length = i + 1;
+  answer(chat);
+}
+
+async function answer(chat) {
+  chat.updated = Date.now();
+  const run = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+  running = { run, chat, box: h('div', { class: 'ai-livebox' }), bubble: null, text: '', reasoning: '', cards: new Map(), approvals: new Map(), notices: [], requests: 0, started: Date.now(), doing: 'Thinking', step: 0, max: 0, waiting: null };
+  liveBubble()._content.append(h('div', { class: 'ai-typing' }, h('i'), h('i'), h('i')));
   persist();
   renderChats();
-  renderLog(true);
-
-  const run = Date.now() * 1000 + Math.floor(Math.random() * 1000);
-  running = { run, chatId: cur.id, bubble: null, text: '', reasoning: '', cards: new Map(), approvals: new Map(), requests: 0, started: Date.now() };
-  liveBubble().querySelector('.ai-content').append(h('div', { class: 'ai-typing' }, h('i'), h('i'), h('i')));
+  if (cur === chat) renderLog(true);
   setRunning(true);
-  const chat = cur;
-  const history = chat.messages.filter((m) => m.role !== 'ui');
   let result;
   try {
-    result = await invoke('assistant_run', { run, messages: history, mode: chat.mode });
+    result = await invoke('assistant_run', { run, messages: chat.messages.filter((m) => m.role !== 'ui'), mode: chat.mode });
   } catch (e) {
     result = { messages: [], error: String(e), stopped: false };
   }
-  chat.messages.push(...(result.messages || []));
+  const done = running;
+  const got = result.messages || [];
+  const last = got.filter((m) => m.role === 'assistant').pop();
+  const spent = result.spent || {};
+  if (last) last._meta = { at: Date.now(), ms: Date.now() - done.started, model: spent.model || '', requests: result.requests || 0, tokens: (spent.input || 0) + (spent.output || 0), cost: spent.cost || 0, estimated: !!spent.estimated };
+  chat.messages.push(...got);
+  for (const t of done.notices) chat.messages.push({ role: 'ui', kind: 'notice', text: t });
   if (result.error) chat.messages.push({ role: 'ui', kind: 'error', text: result.error });
   else if (result.stopped) chat.messages.push({ role: 'ui', kind: 'notice', text: 'Stopped.' });
   chat.updated = Date.now();
@@ -624,19 +818,37 @@ async function send() {
   persist();
   renderChats();
   if (cur === chat) renderLog();
+  else toast(result.error ? `The assistant stopped in “${chat.title}”` : `The answer in “${chat.title}” is ready`, result.error ? 'error' : 'ok', 6000, { label: 'Show', onClick: () => { emit('navigate', 'assistant'); selectChat(chat); } });
 }
 
-function setRunning(on) {
-  sendBtn.hidden = on;
-  stopBtn.hidden = !on;
-  root.classList.toggle('ai-running', on);
-  renderRunInfo();
+let clock = 0;
+function setRunning(yes) {
+  root.classList.toggle('ai-running', yes);
+  clearInterval(clock);
+  if (yes) clock = setInterval(renderStatus, 1000);
+  renderStatus();
 }
 
-function renderRunInfo() {
-  runInfo.textContent = '';
+function fmtTime(ms) {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** The strip above the input: what is being done, for how long, and Stop. */
+function renderStatus() {
+  statusEl.hidden = !running;
   if (!running) return;
-  runInfo.append(h('span', { class: 'ai-spin' }), h('span', {}, cur && cur.mode === 'agent' ? `Working · ${running.requests} request${running.requests === 1 ? '' : 's'} sent` : 'Thinking…'));
+  const here = running.chat === cur;
+  const w = running.waiting;
+  statusEl.classList.toggle('waiting', !!w);
+  const counts = [running.chat.mode === 'agent' && running.requests ? `${running.requests} request${running.requests === 1 ? '' : 's'}` : '', running.step > 1 ? `step ${running.step}${running.chat.mode === 'agent' ? ` of ${running.max}` : ''}` : '', fmtTime(Date.now() - running.started)].filter(Boolean).join(' · ');
+  const text = w ? `Waiting for your OK: ${w.method} ${w.url}` : here ? `${running.doing}…` : `Working in “${running.chat.title}”`;
+  // only the parts that changed: the Stop button must not be replaced under the pointer
+  const [spin, label, info, show] = statusEl._parts;
+  spin.hidden = !!w;
+  if (label.textContent !== text) { label.textContent = text; label.title = text; }
+  info.textContent = counts;
+  show.hidden = here && !(w && !stickBottom); // the request is on screen already
 }
 
 function stop() {
@@ -645,14 +857,117 @@ function stop() {
 
 function autoGrow() {
   inputEl.style.height = 'auto';
-  inputEl.style.height = Math.min(220, Math.max(44, inputEl.scrollHeight)) + 'px';
+  inputEl.style.height = Math.min(240, Math.max(44, inputEl.scrollHeight)) + 'px';
 }
 
 function renderChips() {
   chipsEl.textContent = '';
   chipsEl.hidden = !attachments.length;
-  attachments.forEach((a, i) => chipsEl.append(h('span', { class: 'ai-chip-att removable', title: a.url || '' }, iconEl('file'), a.label,
+  attachments.forEach((a, i) => chipsEl.append(h('span', { class: 'ai-chip-att removable', title: a.url || '' }, iconEl('file'), h('span', { class: 'ai-chip-t' }, a.label),
     h('button', { class: 'ai-chip-x', title: 'Remove', onclick: () => { attachments.splice(i, 1); renderChips(); } }, iconEl('x')))));
+}
+
+// ---- write a message again
+
+function startEdit(i) {
+  if (running && running.chat === cur) return toast('Wait for the answer, or stop it first', 'info');
+  if (editing == null) stashDraft();
+  editing = i;
+  const m = cur.messages[i];
+  inputEl.value = m._display != null ? m._display : m.content;
+  renderEditBar();
+  autoGrow();
+  inputEl.focus();
+}
+
+function cancelEdit() {
+  if (editing == null) return;
+  editing = null;
+  inputEl.value = (cur && cur.draft) || '';
+  renderEditBar();
+  autoGrow();
+}
+
+function renderEditBar() {
+  editBar.hidden = editing == null;
+  if (editing == null) return;
+  const later = cur.messages.slice(editing + 1).some((m) => m.role === 'user');
+  editBar.replaceChildren(iconEl('edit'), h('span', {}, `Editing your message. ${later ? 'Everything after it' : 'Its answer'} is replaced when you send.`), h('div', { class: 'spacer' }), h('button', { class: 'btn ghost xs', onclick: cancelEdit }, 'Cancel'));
+}
+
+// ---- prompts and attachments
+
+function builtinPrompts() {
+  const hosts = scopeHosts();
+  const host = hosts[0] ? hosts[0].replace(/^\*\./, '') : null;
+  const at = host ? `https://${host}` : 'https://TARGET';
+  return [
+    ['history', 'Review my traffic', 'Look through what I have captured so far and tell me the most promising things to test first, with reasons.', 'guide'],
+    ['sitemap', 'Map the attack surface', 'Build a picture of the application from the site map and JS recon: list the interesting endpoints, parameters and functionality, grouped by risk.', 'guide'],
+    ['key', 'Access-control candidates', 'Find endpoints in history that take object IDs or user identifiers and are good IDOR / broken-access-control candidates. Explain how to test each.', 'guide'],
+    ['shieldcheck', 'Explain the issues', 'Go through the issues Belchy has found, tell me which ones are real and exploitable, and how to confirm them.', 'guide'],
+    ['crosshair', host ? `Enumerate ${host}` : 'Enumerate a target', `Enumerate ${at}: discover content and API endpoints, identify the tech stack, and probe the most promising inputs for common vulnerabilities. Report anything you confirm.`, 'agent'],
+    ['bug', 'Hunt for injection', 'Pick the parameters most likely to be injectable from my traffic and test them for SQLi, XSS, SSTI and command injection with minimal payloads.', 'agent'],
+  ].map(([icon, title, text, mode]) => ({ icon, title, text, mode }));
+}
+
+/** A menu that ends just above its button (the composer is at the bottom of the window). */
+function menuAbove(anchor, items) {
+  const r = anchor.getBoundingClientRect();
+  contextMenu(r.left, 0, items);
+  const m = [...document.querySelectorAll('.ctx:not(.closing)')].pop();
+  if (!m) return;
+  const room = r.top - 14;
+  m.style.maxHeight = room + 'px';
+  m.style.top = Math.max(8, r.top - 6 - Math.min(m.offsetHeight, room)) + 'px';
+}
+
+const PROMPTS = 'belchy.ai.prompts'; // the user's own, for every project
+function myPrompts() {
+  try { const l = JSON.parse(localStorage.getItem(PROMPTS) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+function storePrompts(l) {
+  try { localStorage.setItem(PROMPTS, JSON.stringify(l.slice(0, 60))); } catch { toast('Could not save the prompt', 'error'); }
+}
+
+function usePrompt(x) {
+  if (x.mode && !(cur && cur.messages.length && cur.mode === 'guide' && x.mode === 'guide')) setMode(x.mode);
+  inputEl.value = x.text;
+  autoGrow();
+  inputEl.focus();
+}
+
+function promptsMenu(anchor) {
+  const mine = myPrompts();
+  const typed = inputEl.value.trim();
+  menuAbove(anchor, [
+    ...(mine.length ? [{ header: 'Your prompts' }, ...mine.map((x) => ({ label: x.title, action: () => usePrompt(x) })), { sep: true }] : []),
+    { header: 'Built in' },
+    ...builtinPrompts().map((x) => ({ label: x.title, hint: x.mode === 'agent' ? 'Agent' : '', action: () => usePrompt(x) })),
+    { sep: true },
+    { label: 'Save what I typed as a prompt…', disabled: !typed, action: async () => {
+      const f = await formDialog('Save a prompt', [{ key: 'title', label: 'Name', value: typed.replace(/\s+/g, ' ').slice(0, 40) }, { key: 'text', label: 'Text', type: 'textarea', value: typed }], { ok: 'Save' });
+      if (!f || !f.text.trim()) return;
+      storePrompts([{ title: f.title.trim() || f.text.trim().slice(0, 40), text: f.text.trim(), mode: cur ? cur.mode : 'guide' }, ...myPrompts()]);
+      toast('Prompt saved. It is here in every project.', 'ok');
+    } },
+    ...(mine.length ? [{ label: 'Delete a prompt', submenu: mine.map((x) => ({ label: x.title, danger: true, action: () => storePrompts(myPrompts().filter((y) => !(y.title === x.title && y.text === x.text))) })) }] : []),
+  ]);
+}
+
+function attachMenu(anchor) {
+  const rows = state.rows;
+  const newestFirst = rows.length > 1 && rows[0].id > rows[rows.length - 1].id;
+  const recent = newestFirst ? rows.slice(0, 10) : rows.slice(-10).reverse();
+  menuAbove(anchor, [
+    { header: recent.length ? 'Attach a request (latest first)' : 'No requests in History yet' },
+    ...recent.map((x) => ({ label: `#${x.id} ${x.method} ${x.host}${x.path || ''}`.slice(0, 74), hint: x.status ? String(x.status) : '', action: () => sendToAssistant(x.id) })),
+    { sep: true },
+    { label: 'By its number…', disabled: !rows.length, action: async () => {
+      const f = await formDialog('Attach a request from History', [{ key: 'id', label: 'Number (#)', type: 'number' }], { ok: 'Attach' });
+      if (f && +f.id) sendToAssistant(+f.id);
+    } },
+  ]);
 }
 
 // ---------------------------------------------------------------------------- mode + chats
@@ -663,51 +978,124 @@ function setMode(m) {
   try { localStorage.setItem('belchy.ai.mode', m); } catch { /* ignore */ }
   persist();
   renderMode();
+  renderChats();
 }
 
 function renderMode() {
   const m = cur ? cur.mode : 'guide';
   for (const b of modeSeg.querySelectorAll('button')) b.classList.toggle('on', b.dataset.m === m);
   root.classList.toggle('ai-agent', m === 'agent');
-  inputEl.placeholder = m === 'agent'
-    ? 'Tell the agent what to do — e.g. “Enumerate https://target and probe the API for IDOR”  (Enter to send, Shift+Enter for a new line)'
-    : 'Ask about your traffic, a request, or what to test next…  (Enter to send, Shift+Enter for a new line)';
+  inputEl.placeholder = m === 'agent' ? 'Tell the agent what to do…' : 'Ask about your traffic or what to test next…';
+  renderFoot();
+}
+
+function renderFoot() {
+  const cfg = panel && panel.cfg();
+  if (!cfg) return;
+  const line = panel.usageLine();
+  footRight.hidden = !line;
+  if (line) { footRight.textContent = line.text; footRight.title = line.title; footRight.classList.toggle('warn', line.warn); }
+  if (!cur || cur.mode !== 'agent') {
+    footLeft.replaceChildren(h('span', {}, 'Guide only reads and advises. '), h('span', { class: 'ai-foot-keys' }, h('kbd', {}, 'Enter'), ' sends, ', h('kbd', {}, 'Shift'), '+', h('kbd', {}, 'Enter'), ' new line, ', h('kbd', {}, '/'), ' prompts'));
+    return;
+  }
+  const hosts = scopeHosts();
+  const blocked = cfg.scope_only && !hosts.length;
+  footLeft.replaceChildren(h('button', { class: 'ai-foot-btn' + (blocked || !cfg.confirm_requests ? ' warn' : ''), title: 'What the agent may do. Click to change.', onclick: () => panel.open('agent') },
+    blocked ? 'Scope is empty: the agent can’t send anything' : `${cfg.confirm_requests ? 'Asks before each request' : 'Sends without asking'} · ${cfg.scope_only ? 'in scope only' : 'any host'} · up to ${cfg.max_requests} requests`));
+}
+
+function renderTop() {
+  const cfg = panel.cfg();
+  if (cfg) {
+    const [prov, model] = panel.chatModel();
+    modelPill.replaceChildren(h('span', { class: 'ai-dot' + (panel.ready() ? ' ok' : '') }), h('span', { class: 'ai-pill-t' }, panel.ready() ? `${panel.provName(prov)} · ${model}` : 'Set up a model'), iconEl('chevron', 'ai-pill-chev'));
+  }
+  const s = panel.live() || { enabled: false };
+  const working = s.enabled && (s.busy || s.queued > 0);
+  const problem = s.enabled && (!s.scope_ok || s.paused || (s.last_error && !working));
+  liveBtn.className = 'ai-live-btn' + (s.enabled ? ' on' : '') + (working ? ' busy' : '') + (problem ? ' err' : '');
+  liveBtn.querySelector('.ai-live-label').textContent = s.enabled ? `Live notes · ${s.annotated || 0}` : 'Live notes';
+  liveBtn.title = s.enabled
+    ? `On: new in-scope endpoints get a short AI note (History → "AI note" column). ${s.queued || 0} queued. Click to turn off.`
+    : 'Off. Click to let the Assistant annotate new in-scope endpoints as you browse (History → "AI note" column).';
+}
+
+/** Pinned, then by day. */
+function groupOf(c) {
+  if (c.pin) return 'Pinned';
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  const t = c.updated || c.created || 0;
+  return t >= +day ? 'Today' : t >= +day - 864e5 ? 'Yesterday' : t >= +day - 6 * 864e5 ? 'This week' : 'Older';
 }
 
 function renderChats() {
+  const q = find.trim().toLowerCase();
+  findEl.hidden = chats.length < 6 && !q;
+  const hit = (c) => !q || c.title.toLowerCase().includes(q) || c.messages.some((m) => (m.role === 'user' || m.role === 'assistant') && String(m._display ?? m.content ?? '').toLowerCase().includes(q));
+  const list = chats.filter(hit);
   chatListEl.textContent = '';
-  if (!chats.length) chatListEl.append(h('div', { class: 'ai-empty-list dim' }, 'No conversations yet'));
-  for (const c of chats) {
-    const busy = running && running.chatId === c.id;
-    chatListEl.append(h('div', {
-      class: 'ai-chat-item' + (cur && c.id === cur.id ? ' active' : ''),
-      onclick: () => selectChat(c),
-      oncontextmenu: (e) => { e.preventDefault(); chatMenu(e, c); },
-    },
-    h('div', { class: 'ai-chat-title' }, busy ? h('span', { class: 'ai-spin' }) : null, c.title),
-    h('div', { class: 'ai-chat-sub' }, h('span', { class: `ai-mode-tag ${c.mode}` }, c.mode === 'agent' ? 'Agent' : 'Guide'), h('span', {}, relTime(c.updated || c.created))),
-    h('button', { class: 'ai-chat-del', title: 'Delete', onclick: (e) => { e.stopPropagation(); deleteChat(c); } }, iconEl('trash'))));
+  if (!list.length) chatListEl.append(h('div', { class: 'ai-empty-list dim' }, q ? 'No chat has these words' : 'No conversations yet'));
+  const groups = new Map(['Pinned', 'Today', 'Yesterday', 'This week', 'Older'].map((g) => [g, []]));
+  for (const c of list) groups.get(groupOf(c)).push(c);
+  const used = [...groups].filter(([, l]) => l.length);
+  for (const [name, l] of used) {
+    if (used.length > 1 || name === 'Pinned') chatListEl.append(h('div', { class: 'ai-chat-group' }, name));
+    for (const c of l.sort((a, b) => (b.updated || 0) - (a.updated || 0))) chatListEl.append(chatItem(c));
   }
 }
 
+function chatItem(c) {
+  const busy = running && running.chat === c;
+  return h('div', {
+    class: 'ai-chat-item' + (c === cur ? ' active' : ''),
+    'data-id': c.id,
+    title: c.title,
+    onclick: () => selectChat(c),
+    ondblclick: () => renameChat(c),
+    oncontextmenu: (e) => { e.preventDefault(); chatMenu(e.clientX, e.clientY, c); },
+  },
+  h('div', { class: 'ai-chat-title' }, busy ? h('span', { class: 'ai-spin' }) : null, h('span', { class: 'ai-chat-name' }, c.title)),
+  h('div', { class: 'ai-chat-sub' }, h('span', { class: `ai-mode-tag ${c.mode}` }, c.mode === 'agent' ? 'Agent' : 'Guide'),
+    busy && running.waiting ? h('span', { class: 'ai-chat-wait' }, 'needs your OK') : h('span', {}, busy ? 'working…' : c.draft && c !== cur ? 'draft' : relTime(c.updated || c.created))),
+  h('button', { class: 'ai-chat-del', title: 'More', onclick: (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); chatMenu(r.left, r.bottom + 4, c); } }, iconEl('more')));
+}
+
+async function renameChat(c) {
+  const r = await formDialog('Rename conversation', [{ key: 'title', label: 'Title', value: c.title }]);
+  if (r && r.title.trim()) { c.title = r.title.trim(); persist(); renderChats(); }
+}
+
 async function deleteChat(c) {
-  if (running && running.chatId === c.id) return toast('Stop the assistant first', 'info');
+  if (running && running.chat === c) return toast('Stop the assistant first', 'info');
   if (c.messages.length && !(await confirmDialog('Delete conversation', `Delete “${c.title}”?`, { ok: 'Delete', danger: true }))) return;
   chats = chats.filter((x) => x !== c);
-  if (cur === c) cur = chats[0] || null;
+  if (cur === c) { cur = null; editing = null; inputEl.value = ''; if (chats[0]) return selectChat(chats[0]); }
   persist();
   renderChats();
   renderMode();
+  renderEditBar();
   renderLog(true);
 }
 
-function chatMenu(e, c) {
-  contextMenu(e.clientX, e.clientY, [
-    { label: 'Rename…', action: async () => { const r = await formDialog('Rename conversation', [{ key: 'title', label: 'Title', value: c.title }]); if (r && r.title.trim()) { c.title = r.title.trim(); persist(); renderChats(); } } },
-    { label: 'Copy as Markdown', action: () => { copyText(transcript(c)); toast('Conversation copied', 'ok'); } },
+function chatMenu(x, y, c) {
+  contextMenu(x, y, [
+    { label: 'Rename…', action: () => renameChat(c) },
+    { label: c.pin ? 'Unpin' : 'Pin to the top', action: () => { c.pin = !c.pin; persist(); renderChats(); } },
+    { sep: true },
+    ...exportItems(c),
     { sep: true },
     { label: 'Delete', danger: true, action: () => deleteChat(c) },
   ]);
+}
+
+function exportItems(c) {
+  const empty = !c || !c.messages.length;
+  return [
+    { label: 'Copy as Markdown', disabled: empty, action: () => { copyText(transcript(c)); toast('Conversation copied', 'ok'); } },
+    { label: 'Save as a file…', disabled: empty, action: () => saveText(`${c.title.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'conversation'}.md`, transcript(c)) },
+  ];
 }
 
 function transcript(c) {
@@ -722,370 +1110,19 @@ function transcript(c) {
   return out.join('\n');
 }
 
-// ---------------------------------------------------------------------------- settings panel
+// ---------------------------------------------------------------------------- the panel
 
-function cfgReady() {
-  if (!cfg) return false;
-  const p = cfg.profiles[cfg.provider];
-  if (!p || !p.base_url || !p.model) return false;
-  return p.has_key || LOCAL.has(cfg.provider) || cfg.provider === 'custom';
-}
-
-function configInput(keyFor, key) {
-  const profiles = {};
-  for (const [id, p] of Object.entries(cfg.profiles)) profiles[id] = { base_url: p.base_url, model: p.model, api_key: id === keyFor ? key : null };
-  return { provider: cfg.provider, profiles, temperature: cfg.temperature, confirm_requests: cfg.confirm_requests, scope_only: cfg.scope_only, max_steps: cfg.max_steps, max_requests: cfg.max_requests, routes: cfg.routes || {}, prices: cfg.prices || {} };
-}
-
-async function saveConfig(keyFor = null, key = null) {
-  try {
-    cfg = await invoke('assistant_config_set', { config: configInput(keyFor, key) });
-    renderSide();
-    flashSaved();
-    return true;
-  } catch (e) {
-    toast('Could not save: ' + e, 'error');
-    return false;
+// In a wide window the panel is a column, shown unless the user hides it. In a narrow one it lies
+// over the conversation and is only there while it is needed.
+const overlaid = () => getComputedStyle(panel.el).position === 'absolute';
+function setPanel(show) {
+  if (overlaid()) root.classList.toggle('ai-peek', show);
+  else {
+    root.classList.toggle('ai-noside', !show);
+    try { localStorage.setItem('belchy.ai.side', show ? '1' : '0'); } catch { /* ignore */ }
   }
 }
-const saveSoon = debounce(() => saveConfig(), 400);
-
-function flashSaved() {
-  const s = sideEls.saved;
-  if (!s) return;
-  s.classList.add('show');
-  clearTimeout(s._t);
-  s._t = setTimeout(() => s.classList.remove('show'), 1200);
-}
-
-function renderSide() {
-  if (!cfg) return;
-  const p = cfg.profiles[cfg.provider] || { base_url: '', model: '' };
-  const meta = PROVIDERS.find((x) => x[0] === cfg.provider);
-  sideEls.provider.value = cfg.provider;
-  sideEls.providerHint.textContent = meta ? meta[2] : '';
-  if (document.activeElement !== sideEls.base) sideEls.base.value = p.base_url;
-  if (document.activeElement !== sideEls.model) sideEls.model.value = p.model;
-  sideEls.key.placeholder = p.has_key ? `Saved (${p.key_hint}) — type to replace` : LOCAL.has(cfg.provider) ? 'Not needed for local models' : 'Paste your API key';
-  sideEls.keyState.textContent = '';
-  sideEls.keyState.append(p.has_key
-    ? h('span', { class: 'ai-key-ok' }, iconEl('check'), 'Key saved', h('button', { class: 'linkish', onclick: () => saveConfig(cfg.provider, '') }, 'remove'))
-    : h('span', { class: 'ai-dim' }, LOCAL.has(cfg.provider) ? 'No key needed' : 'No key saved'));
-  sideEls.confirm.set(cfg.confirm_requests);
-  sideEls.scopeOnly.set(cfg.scope_only);
-  if (document.activeElement !== sideEls.maxReq) sideEls.maxReq.value = cfg.max_requests;
-  if (document.activeElement !== sideEls.maxSteps) sideEls.maxSteps.value = cfg.max_steps;
-  sideEls.temp.value = cfg.temperature;
-  sideEls.tempVal.textContent = Number(cfg.temperature).toFixed(1);
-  renderScopeInfo();
-  renderRouting();
-  modelPill.textContent = '';
-  modelPill.append(h('span', { class: 'ai-dot' + (cfgReady() ? ' ok' : '') }), h('span', {}, `${meta ? meta[1].replace(/ \(.*\)/, '') : cfg.provider} · ${p.model || 'no model'}`));
-}
-
-function renderScopeInfo() {
-  const hosts = scopeHosts();
-  const el = sideEls.scopeInfo;
-  el.textContent = '';
-  if (!hosts.length) el.append(h('span', { class: 'ai-warn' }, iconEl('alert'), 'Scope is empty — the agent can’t send requests until you add a target.'), h('button', { class: 'btn sm', onclick: () => emit('navigate', 'scope') }, 'Open Scope'));
-  else el.append(h('span', { class: 'ai-dim' }, 'In scope: '), h('span', { class: 'ai-scope-list' }, hosts.slice(0, 6).join(', ') + (hosts.length > 6 ? ` +${hosts.length - 6}` : '')));
-}
-
-async function fetchModels() {
-  const b = sideEls.fetchBtn;
-  b.disabled = true;
-  try {
-    const list = await invoke('assistant_models');
-    sideEls.models.textContent = '';
-    for (const m of list) sideEls.models.append(h('option', { value: m }));
-    if (!list.length) return toast('The server returned no models', 'info');
-    const r = b.getBoundingClientRect();
-    contextMenu(r.left, r.bottom + 4, [{ header: `${list.length} models` }, ...list.slice(0, 80).map((m) => ({ label: m, checked: m === sideEls.model.value, action: () => { sideEls.model.value = m; cfg.profiles[cfg.provider].model = m; saveConfig(); } }))]);
-  } catch (e) {
-    toast('Could not list models: ' + e, 'error', 7000);
-  } finally {
-    b.disabled = false;
-  }
-}
-
-async function testConnection() {
-  const out = sideEls.testOut;
-  out.className = 'ai-test-out';
-  out.textContent = 'Testing…';
-  sideEls.testBtn.disabled = true;
-  try {
-    const r = await invoke('assistant_test');
-    out.classList.add('ok');
-    out.textContent = `✓ ${r.model} answered “${r.reply || '(empty)'}” in ${r.ms} ms`;
-  } catch (e) {
-    out.classList.add('err');
-    out.textContent = String(e);
-  } finally {
-    sideEls.testBtn.disabled = false;
-  }
-}
-
-function buildSide() {
-  const field = (label, ...els) => h('div', { class: 'ai-field' }, h('label', {}, label), ...els);
-  sideEls.provider = h('select', { class: 'select', onchange: () => { cfg.provider = sideEls.provider.value; saveConfig(); } }, PROVIDERS.map(([id, label]) => h('option', { value: id }, label)));
-  sideEls.providerHint = h('div', { class: 'ai-hint' });
-  sideEls.base = h('input', { class: 'input mono', spellcheck: 'false', placeholder: 'https://api.example.com/v1', onchange: () => { cfg.profiles[cfg.provider].base_url = sideEls.base.value.trim(); saveConfig(); } });
-  sideEls.key = h('input', { class: 'input mono', type: 'password', autocomplete: 'off', spellcheck: 'false', onchange: async () => { const k = sideEls.key.value.trim(); if (!k) return; if (await saveConfig(cfg.provider, k)) { sideEls.key.value = ''; toast('API key saved', 'ok'); } } });
-  const eye = h('button', { class: 'btn sm ghost icon', title: 'Show / hide', onclick: () => { sideEls.key.type = sideEls.key.type === 'password' ? 'text' : 'password'; } }, iconEl('search'));
-  sideEls.keyState = h('div', { class: 'ai-key-state' });
-  sideEls.models = h('datalist', { id: 'ai-models' });
-  sideEls.model = h('input', { class: 'input mono', list: 'ai-models', spellcheck: 'false', placeholder: 'model name', onchange: () => { cfg.profiles[cfg.provider].model = sideEls.model.value.trim(); saveConfig(); } });
-  sideEls.fetchBtn = h('button', { class: 'btn sm', title: 'List the models this server offers', onclick: fetchModels }, iconEl('list'), 'Fetch');
-  sideEls.testBtn = h('button', { class: 'btn sm primary', onclick: testConnection }, iconEl('play'), 'Test connection');
-  sideEls.testOut = h('div', { class: 'ai-test-out' });
-  sideEls.saved = h('span', { class: 'ai-saved' }, iconEl('check'), 'Saved');
-
-  sideEls.confirm = toggleSwitchEl('Ask before each request', (v) => { cfg.confirm_requests = v; saveConfig(); });
-  sideEls.scopeOnly = toggleSwitchEl('Only in-scope targets', (v) => { cfg.scope_only = v; saveConfig(); });
-  sideEls.scopeInfo = h('div', { class: 'ai-scope-info' });
-  sideEls.maxReq = h('input', { class: 'input', type: 'number', min: '1', max: '2000', onchange: () => { cfg.max_requests = Math.max(1, +sideEls.maxReq.value || 60); saveConfig(); } });
-  sideEls.maxSteps = h('input', { class: 'input', type: 'number', min: '1', max: '200', onchange: () => { cfg.max_steps = Math.max(1, +sideEls.maxSteps.value || 30); saveConfig(); } });
-  sideEls.tempVal = h('span', { class: 'ai-dim' });
-  sideEls.temp = h('input', { type: 'range', min: '0', max: '1', step: '0.1', class: 'ai-range', oninput: () => { cfg.temperature = +sideEls.temp.value; sideEls.tempVal.textContent = cfg.temperature.toFixed(1); saveSoon(); } });
-
-  return h('div', { class: 'ai-side' },
-    h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, iconEl('spark'), h('span', { class: 'card-title' }, 'AI provider'), h('div', { class: 'spacer' }), sideEls.saved),
-      h('div', { class: 'card-body ai-form' },
-        field('Provider', sideEls.provider, sideEls.providerHint),
-        field('Base URL', sideEls.base),
-        field('API key', h('div', { class: 'ai-inline' }, sideEls.key, eye), sideEls.keyState),
-        field('Model', h('div', { class: 'ai-inline' }, sideEls.model, sideEls.fetchBtn), sideEls.models),
-        h('div', { class: 'ai-inline' }, sideEls.testBtn),
-        sideEls.testOut,
-        h('div', { class: 'ai-hint' }, iconEl('lock'), 'Keys are stored locally in assistant.json and never shown again. Traffic you share is sent to the provider — use a local model for sensitive engagements.'))),
-    privacyCard(),
-    routingCard(),
-    usageCard(),
-    liveCard(),
-    h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, iconEl('crosshair'), h('span', { class: 'card-title' }, 'Agent mode')),
-      h('div', { class: 'card-body ai-form' },
-        sideEls.confirm,
-        h('div', { class: 'ai-hint' }, 'Every request the agent sends is recorded in History, highlighted magenta.'),
-        sideEls.scopeOnly,
-        sideEls.scopeInfo,
-        h('div', { class: 'ai-grid2' }, field('Max requests / run', sideEls.maxReq), field('Max steps / run', sideEls.maxSteps)),
-        field('Creativity (temperature)', h('div', { class: 'ai-inline' }, sideEls.temp, sideEls.tempVal)))));
-}
-
-// ---------------------------------------------------------------------------- model routing + usage
-
-const JOBS = [
-  ['chat', 'Chat', 'Conversations here and “Turn into check”'],
-  ['passive', 'Passive', 'Background work on every endpoint: live notes, IDOR watch. A cheap or local model is enough.'],
-  ['agent', 'Agent', 'The Autopilot. Use your strongest tool-capable model.'],
-];
-let routeEls = {};
-let priceBox;
-
-function routingCard() {
-  const rows = JOBS.map(([job, label, tip]) => {
-    const prov = h('select', { class: 'select sm', title: 'Provider (its URL and key are set above)' },
-      h('option', { value: '', title: job === 'chat' ? 'The provider above' : 'Same as Chat' }, 'Default'),
-      PROVIDERS.map(([id, l]) => h('option', { value: id }, l.replace(/ \(.*\)/, ''))));
-    const model = h('input', { class: 'input sm mono', spellcheck: 'false', list: 'ai-models' });
-    const resolved = h('div', { class: 'ai-route-res' });
-    const save = () => {
-      cfg.routes = { ...(cfg.routes || {}) };
-      const r = { provider: prov.value, model: model.value.trim() };
-      if (!r.provider && !r.model) delete cfg.routes[job];
-      else cfg.routes[job] = r;
-      saveConfig();
-    };
-    prov.addEventListener('change', save);
-    model.addEventListener('change', save);
-    routeEls[job] = { prov, model, resolved };
-    return h('div', { class: 'ai-route' }, h('span', { class: 'ai-route-job', title: tip }, label), prov, model, resolved);
-  });
-  priceBox = h('div', { class: 'ai-prices' });
-  return h('div', { class: 'card' },
-    h('div', { class: 'card-head' }, iconEl('sliders'), h('span', { class: 'card-title' }, 'Model routing')),
-    h('div', { class: 'card-body ai-form' },
-      h('div', { class: 'ai-hint' }, 'Which model each kind of job uses. Empty = the provider and model above.'),
-      ...rows,
-      h('div', { class: 'ai-sub' }, 'Prices (USD per million tokens)'),
-      priceBox,
-      h('div', { class: 'ai-hint' }, 'Set a price so the budget can count dollars. Local models (Ollama, LM Studio, localhost) are free.')));
-}
-
-function renderRouting() {
-  if (!cfg || !routeEls.chat) return;
-  for (const [job] of JOBS) {
-    const r = (cfg.routes || {})[job] || {};
-    const els = routeEls[job];
-    if (document.activeElement !== els.prov) els.prov.value = r.provider || '';
-    if (document.activeElement !== els.model) els.model.value = r.model || '';
-    const res = (cfg.resolved || {})[job];
-    els.model.placeholder = res ? res[1] || 'model' : 'model';
-    els.resolved.textContent = res ? `→ ${res[0]} · ${res[1] || 'no model'}` : '';
-  }
-  // one price row per model in use (+ any priced before)
-  const models = new Set(Object.values(cfg.resolved || {}).map((x) => x[1]).filter(Boolean));
-  Object.keys(cfg.prices || {}).forEach((m) => models.add(m));
-  const localModel = (m) => Object.values(cfg.resolved || {}).some(([prov, model]) => model === m && (LOCAL.has(prov) || /127\.0\.0\.1|localhost/.test((cfg.profiles[prov] || {}).base_url || '')));
-  if (priceBox.contains(document.activeElement)) return;
-  priceBox.replaceChildren();
-  for (const m of models) {
-    const p = (cfg.prices || {})[m] || {};
-    const free = localModel(m) && !(cfg.prices || {})[m];
-    const mk = (k) => {
-      const i = h('input', { class: 'input sm mono', type: 'number', min: '0', step: '0.01', placeholder: free ? 'free' : '—', value: p[k] != null ? String(p[k]) : '' });
-      i.addEventListener('change', () => {
-        cfg.prices = { ...(cfg.prices || {}) };
-        const cur = { input: 0, output: 0, ...(cfg.prices[m] || {}) };
-        cur[k] = Math.max(0, +i.value || 0);
-        cfg.prices[m] = cur;
-        saveConfig();
-      });
-      return i;
-    };
-    priceBox.append(h('div', { class: 'ai-price' }, h('span', { class: 'mono ai-price-m', title: m }, m), h('span', { class: 'faint' }, 'in'), mk('input'), h('span', { class: 'faint' }, 'out'), mk('output')));
-  }
-  if (!models.size) priceBox.append(h('div', { class: 'ai-dim' }, 'No model set yet.'));
-}
-
-let usage = null;
-let usageEls = {};
-
-function usageCard() {
-  usageEls.summary = h('div', { class: 'ai-usage-sum' });
-  usageEls.bar = h('div', { class: 'ai-usage-bar' }, h('div', { class: 'ai-usage-fill' }));
-  usageEls.table = h('div', { class: 'ai-usage-tbl' });
-  usageEls.usd = h('input', { class: 'input sm', type: 'number', min: '0', step: '0.5', placeholder: 'no limit' });
-  usageEls.tok = h('input', { class: 'input sm', type: 'number', min: '0', step: '100000', placeholder: 'no limit' });
-  const setBudget = async () => {
-    try { usage = await invoke('ai_budget_set', { usd: Math.max(0, +usageEls.usd.value || 0), tokens: Math.max(0, Math.round(+usageEls.tok.value || 0)) }); renderUsage(); toast('Budget saved', 'ok', 1500); } catch (e) { toast(String(e), 'error'); }
-  };
-  usageEls.usd.addEventListener('change', setBudget);
-  usageEls.tok.addEventListener('change', setBudget);
-  const reset = h('button', { class: 'btn ghost sm', title: 'Zero the counters of this project (the budget stays)', onclick: async () => {
-    if (!(await confirmDialog('Reset the AI usage counters?', 'The calls, tokens and cost counted for this project start from zero. The budget and the cache stay.', { ok: 'Reset' }))) return;
-    usage = await invoke('ai_usage_reset', { cache: false }); renderUsage();
-  } }, 'Reset');
-  const clear = h('button', { class: 'btn ghost sm', title: 'Forget cached answers (endpoint classifications, double-checks)', onclick: async () => { usage = await invoke('ai_usage_reset', { cache: true }); renderUsage(); toast('Cache cleared', 'ok', 1500); } }, 'Clear cache');
-  return h('div', { class: 'card' },
-    h('div', { class: 'card-head' }, iconEl('gauge'), h('span', { class: 'card-title' }, 'Usage & budget'), h('div', { class: 'spacer' }), h('span', { class: 'ai-dim' }, 'this project')),
-    h('div', { class: 'card-body ai-form' },
-      usageEls.summary, usageEls.bar, usageEls.table,
-      h('div', { class: 'ai-grid2' }, h('div', { class: 'ai-field' }, h('label', {}, 'Budget (USD)'), usageEls.usd), h('div', { class: 'ai-field' }, h('label', {}, 'Budget (tokens)'), usageEls.tok)),
-      h('div', { class: 'ai-inline' }, reset, clear),
-      h('div', { class: 'ai-hint' }, 'When the budget is reached, AI work in this project stops (chat, live notes, IDOR watch, Autopilot) until you raise it. Answers are cached per endpoint shape, so the same question is never paid for twice.')));
-}
-
-function fmtTok(n) {
-  return n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
-}
-
-function renderUsage() {
-  if (!usage || !usageEls.summary) return;
-  const t = usage.total;
-  const st = usage.state;
-  usageEls.summary.replaceChildren(
-    h('b', {}, `$${t.cost.toFixed(t.cost < 1 ? 4 : 2)}`),
-    st.budget_usd ? h('span', { class: 'ai-dim' }, ` of $${st.budget_usd}`) : null,
-    h('span', { class: 'ai-dim' }, ` · ${fmtTok(t.input + t.output)} tokens${st.budget_tokens ? ` of ${fmtTok(st.budget_tokens)}` : ''} · ${t.calls} calls · ${t.cache_hits} cache hits`),
-    t.unpriced ? h('span', { class: 'ai-warn', title: 'Calls to models with no price set: their cost isn’t counted' }, ` · ${t.unpriced} unpriced`) : null,
-    t.estimated ? h('span', { class: 'ai-dim', title: 'The provider didn’t report token usage: estimated at 4 characters a token' }, ` · ${t.estimated} estimated`) : null);
-  const fill = usageEls.bar.firstChild;
-  fill.style.width = `${Math.min(100, Math.round(usage.used * 100))}%`;
-  usageEls.bar.classList.toggle('warn', usage.used >= 0.8);
-  usageEls.bar.hidden = !(st.budget_usd || st.budget_tokens);
-  usageEls.table.replaceChildren(h('div', { class: 'ai-urow head' }, h('span', {}, 'Job'), h('span', {}, 'Calls'), h('span', {}, 'Tokens'), h('span', {}, 'Cost'), h('span', {}, 'Cached')));
-  for (const [job, label] of JOBS) {
-    const x = st.by_job[job];
-    if (!x) continue;
-    usageEls.table.append(h('div', { class: 'ai-urow' }, h('span', {}, label), h('span', { class: 'mono' }, String(x.calls)), h('span', { class: 'mono' }, fmtTok(x.input + x.output)), h('span', { class: 'mono' }, x.unpriced && !x.cost ? '?' : `$${x.cost.toFixed(4)}`), h('span', { class: 'mono' }, String(x.cache_hits))));
-  }
-  if (usageEls.table.children.length === 1) usageEls.table.append(h('div', { class: 'ai-dim' }, 'No AI calls in this project yet.'));
-  if (usage.over) usageEls.table.append(h('div', { class: 'ai-warn' }, iconEl('alert'), usage.over));
-  if (document.activeElement !== usageEls.usd) usageEls.usd.value = st.budget_usd ? String(st.budget_usd) : '';
-  if (document.activeElement !== usageEls.tok) usageEls.tok.value = st.budget_tokens ? String(st.budget_tokens) : '';
-}
-
-// ---------------------------------------------------------------------------- live commentary
-
-let live = null;
-let liveBtn, liveBody;
-
-function liveCard() {
-  liveBody = h('div', { class: 'card-body ai-form ai-live' });
-  return h('div', { class: 'card' },
-    h('div', { class: 'card-head' }, iconEl('history'), h('span', { class: 'card-title' }, 'Live notes')),
-    liveBody);
-}
-
-async function toggleLive() {
-  const turnOn = !(live && live.enabled);
-  if (turnOn && !cfgReady()) {
-    try { cfg = await invoke('assistant_config'); renderSide(); } catch { /* ignore */ }
-    if (!cfgReady()) { toast('Set up an AI provider first (right panel)', 'error'); return; }
-  }
-  try {
-    live = await invoke('assistant_live_set', { enabled: turnOn });
-    renderLive();
-    toast(turnOn ? (live.scope_ok ? 'Live notes on: new in-scope endpoints get an AI note in History' : 'Live notes on, but the scope is empty: add your target to Scope') : 'Live notes off', turnOn && !live.scope_ok ? 'info' : 'ok', 5000);
-  } catch (e) {
-    toast(String(e), 'error');
-  }
-}
-
-async function backfill() {
-  try {
-    const n = await invoke('assistant_live_backfill', { limit: 150 });
-    toast(n ? `Queued ${n} endpoint${n === 1 ? '' : 's'} from History` : 'Every in-scope endpoint in History already has a note', 'ok');
-  } catch (e) {
-    toast(String(e), 'error');
-  }
-}
-
-function renderLive() {
-  if (!liveBtn || !liveBody) return;
-  const s = live || { enabled: false, recent: [] };
-  const working = s.enabled && (s.busy || s.queued > 0);
-  const problem = s.enabled && (!s.scope_ok || s.paused || (s.last_error && !working));
-  liveBtn.className = 'ai-live-btn' + (s.enabled ? ' on' : '') + (working ? ' busy' : '') + (problem ? ' err' : '');
-  liveBtn.querySelector('.ai-live-label').textContent = s.enabled ? `Live notes · ${s.annotated || 0}` : 'Live notes';
-  liveBtn.title = s.enabled
-    ? `On: new in-scope endpoints get a short AI note (History → "AI note" column). ${s.queued || 0} queued. Click to turn off.`
-    : 'Off. Click to let the Assistant annotate new in-scope endpoints as you browse (History → "AI note" column).';
-
-  liveBody.textContent = '';
-  const sw = toggleSwitchEl('Annotate new in-scope endpoints as you browse', () => toggleLive());
-  sw.set(!!s.enabled);
-  liveBody.append(sw);
-  liveBody.append(h('div', { class: 'ai-live-stats' },
-    h('span', {}, h('b', {}, String(s.annotated || 0)), ' annotated'),
-    h('span', {}, h('b', {}, String(s.queued || 0)), ' queued'),
-    s.errors ? h('span', { class: 'err' }, h('b', {}, String(s.errors)), ' errors') : null,
-    working ? h('span', { class: 'ai-live-working' }, h('span', { class: 'ai-spin' }), 'annotating') : null));
-  if (s.enabled && !s.scope_ok) liveBody.append(h('div', { class: 'ai-warn' }, iconEl('alert'), 'Scope is empty: notes only cover in-scope hosts.'), h('button', { class: 'btn sm', onclick: () => emit('navigate', 'scope') }, 'Open Scope'));
-  if (s.enabled && s.paused) liveBody.append(h('div', { class: 'ai-warn' }, iconEl('alert'), 'Paused for a minute after repeated provider errors.'));
-  if (s.last_error) liveBody.append(h('div', { class: 'ai-live-err' }, s.last_error));
-  liveBody.append(h('div', { class: 'ai-inline' },
-    h('button', { class: 'btn sm', title: 'Queue the in-scope endpoints already in History (up to 150, newest first)', disabled: !s.scope_ok, onclick: backfill }, iconEl('history'), 'Annotate existing history')));
-  const recent = s.recent || [];
-  if (recent.length) {
-    liveBody.append(h('div', { class: 'ai-live-list' }, recent.slice(0, 25).map((n) =>
-      h('button', { class: 'ai-live-item', title: `${n.key}\n${n.note}\nClick to open the request`, onclick: () => openHistoryItem(n.entry_id) },
-        h('div', { class: 'ai-live-note' }, n.note),
-        h('div', { class: 'ai-live-key' }, n.key)))));
-  }
-  liveBody.append(h('div', { class: 'ai-hint' }, iconEl('lock'), 'Sends a reduced summary of each new endpoint (parameter names, short values, auth type, JWT alg, JSON keys) — never raw tokens or cookie values — in batches of 8.'));
-}
-
-function toggleSwitchEl(label, onChange) {
-  const input = h('input', { type: 'checkbox' });
-  input.addEventListener('change', () => onChange(input.checked));
-  const el = h('label', { class: 'switch' }, input, h('span', { class: 'track' }), label);
-  el.set = (v) => (input.checked = !!v);
-  return el;
-}
+const panelShown = () => (overlaid() ? root.classList.contains('ai-peek') : !root.classList.contains('ai-noside'));
 
 // ---------------------------------------------------------------------------- init
 
@@ -1097,18 +1134,19 @@ export function init(el) {
   cur = chats.find((c) => c.id === saved.current) || chats[0] || null;
 
   chatListEl = h('div', { class: 'ai-chat-list' });
-  const left = h('div', { class: 'ai-left' },
-    h('button', { class: 'btn ai-new', onclick: () => { cur = newChat(); persist(); renderChats(); renderMode(); renderLog(); inputEl.focus(); } }, iconEl('plus'), 'New chat'),
-    chatListEl);
+  findEl = h('input', { class: 'input sm ai-find', type: 'search', placeholder: 'Search chats', spellcheck: 'false', hidden: true });
+  findEl.addEventListener('input', () => { find = findEl.value; renderChats(); });
+  const left = h('div', { class: 'ai-left' }, h('button', { class: 'btn ai-new', onclick: startChat }, iconEl('plus'), 'New chat'), findEl, chatListEl);
 
   modeSeg = h('div', { class: 'seg seg-lg ai-mode' },
-    h('button', { 'data-m': 'guide', title: 'Guide: reads your traffic and tells you what to test. Sends nothing.', onclick: () => setMode('guide') }, iconEl('decoder'), 'Guide'),
+    h('button', { 'data-m': 'guide', title: 'Guide: reads your traffic and tells you what to test. Sends nothing.', onclick: () => setMode('guide') }, iconEl('book'), 'Guide'),
     h('button', { 'data-m': 'agent', title: 'Agent: can send requests itself (in scope, recorded in History).', onclick: () => setMode('agent') }, iconEl('crosshair'), 'Agent'));
-  modelPill = h('button', { class: 'ai-model-pill', title: 'Provider settings', onclick: () => sideEls.model?.focus() });
-  runInfo = h('div', { class: 'ai-run-info' });
-  liveBtn = h('button', { class: 'ai-live-btn', onclick: toggleLive }, h('span', { class: 'ai-live-dot' }), h('span', { class: 'ai-live-label' }, 'Live notes'));
-  const top = h('div', { class: 'ai-top' }, modeSeg, modelPill, liveBtn, runInfo, h('div', { class: 'spacer' }),
-    h('button', { class: 'btn sm ghost', title: 'Copy this conversation as Markdown', onclick: () => { if (cur) { copyText(transcript(cur)); toast('Conversation copied', 'ok'); } } }, iconEl('copy'), 'Copy'));
+  modelPill = h('button', { class: 'ai-model-pill', title: 'Change the model', onclick: () => panel.modelMenu(modelPill) });
+  liveBtn = h('button', { class: 'ai-live-btn', onclick: () => panel.toggleLive() }, h('span', { class: 'ai-live-dot' }), h('span', { class: 'ai-live-label' }, 'Live notes'));
+  panelBtn = h('button', { class: 'btn sm ghost icon ai-panel-btn', title: 'Show or hide the settings panel', onclick: () => setPanel(!panelShown()) }, iconEl('sliders'));
+  const top = h('div', { class: 'ai-top' }, modeSeg, modelPill, liveBtn, h('div', { class: 'spacer' }),
+    h('button', { class: 'btn sm ghost', title: 'Copy or save this conversation', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 4, exportItems(cur)); } }, iconEl('download'), h('span', { class: 'ai-top-t' }, 'Export')),
+    panelBtn);
 
   logEl = h('div', { class: 'ai-log' });
   // scrolling up (any way) detaches from the streaming output until the user returns to the bottom
@@ -1125,40 +1163,67 @@ export function init(el) {
     const link = e.target.closest('.ai-link');
     if (link) { e.preventDefault(); copyText(link.dataset.url); toast('Link copied', 'ok', 1400); }
   });
+  jumpBtn = h('button', { class: 'ai-jump', hidden: true, title: 'Go to the end and follow the answer', onclick: toBottomNow }, iconEl('down'), 'Latest');
+
+  const parts = [h('span', { class: 'ai-spin' }), h('span', { class: 'ai-status-t' }), h('span', { class: 'ai-dim ai-status-n' }), h('button', { class: 'btn sm', hidden: true, onclick: showWaiting }, 'Show')];
+  statusEl = h('div', { class: 'ai-status', hidden: true, role: 'status' }, ...parts, h('button', { class: 'btn sm danger ai-stop', title: 'Stop the assistant (Esc)', onclick: stop }, iconEl('stop'), 'Stop'));
+  statusEl._parts = parts;
 
   chipsEl = h('div', { class: 'ai-chips', hidden: true });
-  inputEl = h('textarea', { class: 'ai-input', rows: '1', spellcheck: 'false' });
+  editBar = h('div', { class: 'ai-editbar', hidden: true });
+  inputEl = h('textarea', { class: 'ai-input', rows: '1', spellcheck: 'false', 'aria-label': 'Message' });
+  if (cur && cur.draft) inputEl.value = cur.draft;
   inputEl.addEventListener('input', autoGrow);
+  inputEl.addEventListener('blur', () => { if (cur && editing == null && (cur.draft || '') !== inputEl.value) { cur.draft = inputEl.value; persist(); } });
   inputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+    if (e.isComposing) return;
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    else if (e.key === '/' && !inputEl.value) { e.preventDefault(); promptsMenu(promptBtn); }
+    else if (e.key === 'ArrowUp' && !inputEl.value && cur) { const i = askedAt(cur, cur.messages.length - 1); if (i >= 0) { e.preventDefault(); startEdit(i); } }
+    else if (e.key === 'Escape') { if (editing != null) { e.stopPropagation(); cancelEdit(); } else if (running && running.chat === cur) { e.stopPropagation(); stop(); } }
   });
-  sendBtn = h('button', { class: 'btn primary ai-send', title: 'Send (Enter)', onclick: send }, iconEl('send'), 'Send');
-  stopBtn = h('button', { class: 'btn danger ai-send', title: 'Stop the assistant', onclick: stop, hidden: true }, iconEl('stop'), 'Stop');
-  const compose = h('div', { class: 'ai-compose' }, chipsEl, h('div', { class: 'ai-compose-row' }, inputEl, sendBtn, stopBtn),
-    h('div', { class: 'ai-compose-foot' }, h('span', {}, 'Right-click any request → '), h('b', {}, 'Ask Assistant'), h('span', {}, ' to attach it. Responses are treated as untrusted data.')));
+  const attachBtn = h('button', { class: 'btn ghost sm', title: 'Attach a request from History', onclick: () => attachMenu(attachBtn) }, iconEl('plus'), 'Attach');
+  const promptBtn = h('button', { class: 'btn ghost sm', title: 'Prompts, built in and your own ( / )', onclick: () => promptsMenu(promptBtn) }, iconEl('book'), 'Prompts');
+  sendBtn = h('button', { class: 'btn primary sm ai-send', title: 'Send (Enter)', onclick: send }, iconEl('send'), 'Send');
+  footLeft = h('div', { class: 'ai-foot-l' });
+  footRight = h('button', { class: 'ai-foot-btn ai-foot-use', hidden: true, onclick: () => panel.open('usage') });
+  const compose = h('div', { class: 'ai-compose' }, statusEl,
+    h('div', { class: 'ai-box' }, editBar, chipsEl, inputEl, h('div', { class: 'ai-box-row' }, attachBtn, promptBtn, h('div', { class: 'spacer' }), sendBtn)),
+    h('div', { class: 'ai-compose-foot' }, footLeft, h('div', { class: 'spacer' }), footRight));
 
-  const main = h('div', { class: 'ai-main' }, top, logEl, compose);
-  root.append(h('div', { class: 'ai-view' }, left, main, buildSide()));
+  panel = createPanel({
+    openEntry: openHistoryItem,
+    onClose: () => setPanel(false),
+    changed(what) {
+      if (!panel) return; // still being built
+      if (what === 'open') setPanel(true);
+      else if (what === 'usage') renderFoot();
+      else {
+        renderTop();
+        renderFoot();
+        if (what === 'config' && !running && (!cur || !cur.messages.length)) renderLog();
+      }
+    },
+  });
+  try { root.classList.toggle('ai-noside', localStorage.getItem('belchy.ai.side') === '0'); } catch { /* shown */ }
 
+  view = h('div', { class: 'ai-view' }, left, h('div', { class: 'ai-main' }, top, h('div', { class: 'ai-logwrap' }, logEl, jumpBtn), compose), panel.el);
+  root.append(view);
+  // a click beside the overlaid panel closes it
+  root.addEventListener('mousedown', (e) => { if (root.classList.contains('ai-peek') && !panel.el.contains(e.target) && !panelBtn.contains(e.target)) root.classList.remove('ai-peek'); });
+
+  renderTop();
   renderChats();
   renderMode();
   renderLog(true);
   autoGrow();
 
-  invoke('assistant_config').then((c) => { cfg = c; renderSide(); if (!cur || !cur.messages.length) renderLog(); }).catch((e) => toast('Assistant: ' + e, 'error'));
-  invoke('assistant_live_status').then((s) => { live = s; renderLive(); }).catch(() => {});
-  invoke('ai_usage').then((u) => { usage = u; renderUsage(); }).catch(() => {});
-  listen('ai:usage', (u) => { usage = u; renderUsage(); });
-  listen('ai:budget', (b) => toast(`AI budget for this project: ${Math.round(b.used * 100)}% used`, 'warn', 8000, { label: 'Open', onClick: () => emit('navigate', 'assistant') }));
-  listen('project:changed', () => invoke('ai_usage').then((u) => { usage = u; renderUsage(); }).catch(() => {}));
-  listen('assistant:live', (ev) => {
-    if (ev.kind === 'status') live = ev.status;
-    else if (ev.kind === 'note' && live) live = { ...live, annotated: (live.annotated || 0) + 0, recent: [ev.note, ...(live.recent || [])].slice(0, 40) };
-    renderLive();
-  });
-  on('settings', () => { if (live) { live.scope_ok = scopeHosts().length > 0; renderLive(); } });
+  panel.start().then(() => { if (!panel.ready() && !overlaid()) { root.classList.remove('ai-noside'); panel.open('setup'); } }).catch((e) => toast('Assistant: ' + e, 'error'));
   listen('assistant:event', onEvent);
-  on('settings', () => renderScopeInfo());
+  // the counts of the start page
+  listen('history:batch', debounce(() => { if (!running && (!cur || !cur.messages.length) && root.classList.contains('active')) renderLog(); }, 400));
+  on('settings', () => { renderFoot(); if (!running && (!cur || !cur.messages.length)) renderLog(); });
+  on('assistant:panel', (t) => panel.open(t));
   on('send:assistant', (a) => {
     const label = a.label || (a.id != null ? `#${a.id} ${a.method || ''} ${a.path || a.url || ''}`.replace(/\s+/g, ' ').trim() : `${(a.request || '').split('\n')[0].slice(0, 70)}`);
     if (a.prompt && !inputEl.value.trim()) { inputEl.value = a.prompt; autoGrow(); }
@@ -1170,10 +1235,9 @@ export function init(el) {
 
 export function show() {
   // routing / prices / usage may have changed elsewhere (another page, the project switched)
-  if (!running) invoke('assistant_config').then((c) => { cfg = c; renderSide(); }).catch(() => {});
-  invoke('ai_usage').then((u) => { usage = u; renderUsage(); }).catch(() => {});
-  renderScopeInfo();
+  if (!running) panel.loadConfig().catch(() => {});
+  panel.refresh();
   if (!running) renderChats();
-  if (!running && (!cur || !cur.messages.length)) renderLog(); // refresh the start panel's live counts
+  if (!running && (!cur || !cur.messages.length)) renderLog(); // refresh the start page's live counts
   setTimeout(() => inputEl && inputEl.focus(), 40);
 }

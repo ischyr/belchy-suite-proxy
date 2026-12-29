@@ -106,7 +106,7 @@ export function recentItems() {
   return load().slice();
 }
 
-const ago = (t) => {
+export const ago = (t) => {
   const s = Math.max(0, (Date.now() - t) / 1000);
   if (s < 45) return 'just now';
   if (s < 3600) return `${Math.round(s / 60)} min`;
@@ -274,7 +274,8 @@ export function openRecent() {
   }
 }
 
-function hl(text, tokens) {
+/** `text` as HTML with the search words marked. */
+export function hl(text, tokens) {
   if (!tokens.length) return esc(text);
   const low = text.toLowerCase();
   const marks = [];

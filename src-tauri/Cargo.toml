@@ -1,6 +1,6 @@
 [package]
 name = "belchy"
-version = "0.6.0"
+version = "0.7.0"
 description = "Belchy - a fast intercepting HTTP(S) proxy for web security testing"
 edition = "2021"
 
@@ -64,6 +64,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 license-core = { path = "../license-core" }
 # client-auth from a PKCS#11 smartcard / USB token (loads the vendor module at runtime)
 cryptoki = "0.8"
+# .p12 / .pfx import without the openssl command, and readable certificate details
+p12-keystore = "0.4"
+pkcs8 = { version = "0.11", features = ["encryption", "alloc"] }
+x509-parser = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 # vault key protection with the Windows user account (DPAPI); license fingerprint reads the volume serial

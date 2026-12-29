@@ -8,12 +8,13 @@ import {
   sendRequestToIntruder, addToScope, toCurl, saveText, HIGHLIGHTS, annotate, deleteEntries, showResponseInBrowser,
   itemText, sendToMacros, sendRequestToMacros, sendToFuzzer, sendRequestToFuzzer, runActiveChecks, runActiveChecksOnEntry,
   sendToOrganizer, sendRequestToOrganizer, sendToAccessControl, sendRequestToAccessControl,
-  sendToBypasser, sendRequestToBypasser, sendToMinimizer, sendRequestToMinimizer, sendToSmuggle, sendRequestToSmuggle, sendToCache, sendRequestToCache, extractToWordlist, sendRequestToCors,
+  sendToBypasser, sendRequestToBypasser, sendToMinimizer, sendRequestToMinimizer, sendToSmuggle, sendRequestToSmuggle, sendToCache, sendRequestToCache, extractToWordlist, sendRequestToCors, sendToJwtTest, sendRequestToJwtTest, sendToOauthTest, sendRequestToOauthTest,
   sendToAssistant, sendRequestToAssistant, sendToRateLimit, sendRequestToRateLimit, sendTargetsToNuclei,
-  sendToSoap, sendRequestToSoap, sendToXxe, sendRequestToXxe, sendToParamMiner, sendRequestToParamMiner, sendToUpload, sendRequestToUpload, runAuthMatrix, annotateMany, mapEntries, sendManyToRepeater, togglePins, MANY_TABS, saveSettings, autopilotEntry, autopilotRequest, aiscanEntry, aiscanRequest,
+  sendToSoap, sendRequestToSoap, sendToXxe, sendRequestToXxe, sendToParamMiner, sendRequestToParamMiner, discoverOnMany, sendToApiLearn, sendRequestToApiLearn, fillRealIds, fillEntryIds, sendToUpload, sendRequestToUpload, runAuthMatrix, annotateMany, mapEntries, sendManyToRepeater, togglePins, MANY_TABS, saveSettings, autopilotEntry, autopilotRequest, aiscanEntry, aiscanRequest,
 } from './actions.js';
 import { featureOn } from './edition.js';
 import { emit } from './store.js';
+import { readAuth } from './oauthattack.js';
 import { extensionMenuItems } from './extensions.js';
 import { vaultInsertItem, sessionFromHistoryItem } from './vault.js';
 import { changeMethod, changeBodyEncoding, requestUrl, requestFromUrl, extractLinks } from './reqtools.js';
@@ -67,6 +68,8 @@ export function entryItems(id) {
     { label: 'Run active checks', action: () => runActiveChecksOnEntry(id) },
     { label: '403 / 401 bypass', action: () => sendToBypasser(id) },
     { label: 'Test for request smuggling', action: () => sendToSmuggle(id) },
+    { label: 'Test its JWT', action: () => sendToJwtTest(id) },
+    /(^|&)client_id=/.test(row?.query || '') && { label: 'Test this OAuth login', action: () => sendToOauthTest(id) },
     { label: 'Web cache tester', submenu: [
       { label: 'Cache poisoning (unkeyed inputs)', action: () => sendToCache(id, 'poison') },
       { label: 'Cache deception (path confusion)', action: () => sendToCache(id, 'decept') },
@@ -76,6 +79,11 @@ export function entryItems(id) {
     { label: 'Clickjacking PoC…', action: async () => { const e = await getEntry(id); if (e) openClickjackPoc(e.target, toEditorText(e.request.raw), e.response ? toEditorText(e.response.raw) : null); } },
     { label: 'Open redirect tester…', action: async () => { const e = await getEntry(id); if (e) openRedirectTester(e.target, toEditorText(e.request.raw)); } },
     { label: 'Discover hidden parameters…', action: () => sendToParamMiner(id) },
+    { label: 'API', submenu: [
+      { label: 'Learn what this endpoint needs', action: () => sendToApiLearn(id) },
+      { label: 'Repeater, with IDs that exist now', action: () => fillEntryIds(id, false) },
+      { label: 'Repeater, with IDs of new objects…', action: () => fillEntryIds(id, true) },
+    ] },
     { label: 'Send to Upload tester', action: () => sendToUpload(id) },
     { label: 'Run Nuclei templates on this host', action: async () => { const e = await getEntry(id); if (e) sendTargetsToNuclei([originOf(e.target)]); } },
     { label: 'Send to SOAP workbench', action: () => sendToSoap(id) },
@@ -142,6 +150,7 @@ export function entriesItems(ids) {
     { sep: true },
     { label: 'Run active checks', ...tooMany(SAVE_MAX), action: async () => runActiveChecks(await entries((e) => ({ target: e.target, request: e.request.raw }))) },
     { label: 'Run Auth matrix on these requests', disabled: !featureOn('auth_matrix'), hint: featureOn('auth_matrix') ? '' : 'Pro', action: () => runAuthMatrix(ids) },
+    { label: 'Discover hidden parameters on these requests', action: () => discoverOnMany(ids) },
     { label: 'AI scan these requests', disabled: !ai || n > MANY_TABS, hint: !ai ? 'Pro' : n > MANY_TABS ? `up to ${MANY_TABS}` : '', action: () => aiscanEntry(ids) },
     { sep: true },
     { label: 'Highlight', submenu: highlightItems(allOf((r) => r.highlight), (name) => annotateMany(ids, 'highlight', name)) },
@@ -305,6 +314,13 @@ export function requestEditorItems(opts, { palette = false } = {}) {
   const sel = palette ? '' : editor.selection().text;
   const replaceAll = (v) => editor.setValueUndoable(v);
   const editing = !palette && !ro;
+  const fill = async (fresh) => {
+    const before = text();
+    const out = await fillRealIds(opts.getTarget(), before, fresh);
+    if (!out) return;
+    if (text() === before) replaceAll(out);
+    else sendRequestToRepeater(opts.getTarget(), out, 'with real IDs'); // edited meanwhile: keep that
+  };
 
   return [
     { label: 'Send to Intruder', hint: 'Ctrl+I', action: () => sendRequestToIntruder(opts.getTarget(), text()) },
@@ -326,6 +342,11 @@ export function requestEditorItems(opts, { palette = false } = {}) {
     { label: 'Clickjacking PoC…', action: () => openClickjackPoc(opts.getTarget(), text(), opts.response && opts.response() ? toEditorText(opts.response().raw) : null) },
     { label: 'Open redirect tester…', action: () => openRedirectTester(opts.getTarget(), text()) },
     { label: 'Discover hidden parameters…', action: () => sendRequestToParamMiner(opts.getTarget(), text()) },
+    { label: 'API', submenu: [
+      { label: 'Learn what this endpoint needs', action: () => sendRequestToApiLearn(opts.getTarget(), text()) },
+      { label: 'Fill in IDs that exist now', disabled: ro, action: () => fill(false) },
+      { label: 'Fill in IDs of new objects…', disabled: ro, action: () => fill(true) },
+    ] },
     { label: 'Send to Upload tester', action: () => sendRequestToUpload(opts.getTarget(), text()) },
     { label: 'Test rate limiting', action: () => sendRequestToRateLimit(opts.getTarget(), text()) },
     { label: 'Run Nuclei templates on this host', action: () => sendTargetsToNuclei([originOf(opts.getTarget())]) },
@@ -373,6 +394,8 @@ export function requestEditorItems(opts, { palette = false } = {}) {
     editing && hackvertorItem(editor),
     editing && vaultInsertItem(editor, target?.host),
     !ro && findJwt(text()) && { label: 'Edit JWT…', action: () => editJwt(editor) },
+    findJwt(text()) && { label: 'Test its JWT', action: () => sendRequestToJwtTest(opts.getTarget(), text()) },
+    readAuth(text()) && { label: 'Test this OAuth login', action: () => sendRequestToOauthTest(opts.getTarget(), text()) },
     { sep: true },
     !palette && convertSelectionItem(editor),
     { label: 'URL-encode as you type', checked: urlEncodeTyping.get(), action: () => { urlEncodeTyping.set(!urlEncodeTyping.get()); toast(`URL-encode as you type: ${urlEncodeTyping.get() ? 'on' : 'off'}`, 'info', 1800); } },
@@ -459,6 +482,8 @@ export function viewerMenu(ev, opts) {
       { label: 'Cache deception (path confusion)', action: () => sendRequestToCache(target, raw, 'decept') },
     ] },
     isReq && target && { label: 'Test CORS', action: () => sendRequestToCors(target, raw) },
+    isReq && target && findJwt(raw) && { label: 'Test its JWT', action: () => sendRequestToJwtTest(target, raw) },
+    isReq && target && readAuth(raw) && { label: 'Test this OAuth login', action: () => sendRequestToOauthTest(target, raw) },
     isReq && target && { label: 'Clickjacking PoC…', action: () => openClickjackPoc(target, raw, opts.response && opts.response() ? toEditorText(opts.response().raw) : null) },
     isReq && target && { label: 'Open redirect tester…', action: () => openRedirectTester(target, raw) },
     isReq && target && { label: 'Discover hidden parameters…', action: () => sendRequestToParamMiner(target, raw) },

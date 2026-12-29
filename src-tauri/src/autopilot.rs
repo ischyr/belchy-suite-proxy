@@ -933,7 +933,7 @@ The baseline response (start, masked):\n<response>\n{}\n</response>",
                         continue;
                     }
                     if low.contains("tool") && (low.contains("support") || low.contains("not ")) {
-                        return Err(format!("The model routed for agent jobs ({}) doesn't support tool calling. Pick a tool-capable model in Assistant › Model routing.", ai.model()));
+                        return Err(format!("The model routed for agent jobs ({}) doesn't support tool calling. Pick a tool-capable model in Assistant › Setup › Model routing.", ai.model()));
                     }
                     return Err(format!("{e:#}"));
                 }

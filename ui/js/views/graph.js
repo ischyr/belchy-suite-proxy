@@ -142,7 +142,8 @@ async function renderPanel() {
     h('span', { class: `gx-chip gx-k-${n.kind}` }, KIND_LABEL[n.kind]),
     n.sev ? h('span', { class: `sev sev-${n.sev}` }, n.sev) : null,
     n.status ? h('span', { class: 'gx-status' }, n.status) : null);
-  panel.append(head, h('div', { class: 'gx-ntitle' }, n.label), n.note ? h('div', { class: 'gx-note' }, n.note) : null);
+  panel.append(head, h('div', { class: 'gx-ntitle' }, n.label));
+  if (n.note) panel.append(h('div', { class: 'gx-note' }, n.note));
   if (n.tags && n.tags.length) panel.append(h('div', { class: 'gx-tags' }, n.tags.map((t) => h('span', { class: 'gx-tag' }, t))));
 
   // actions

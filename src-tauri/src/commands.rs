@@ -191,6 +191,263 @@ pub async fn apispec_build(eng: Eng<'_>, options: crate::apispec::SpecOptions) -
     tauri::async_runtime::spawn_blocking(move || crate::apispec::build(&e, &options)).await.map_err(err)
 }
 
+// ---- the client's API file: compare, right order, learn an endpoint ---------------------------
+
+/// The project's API file, if one was loaded.
+#[tauri::command]
+pub async fn apidoc_get(eng: Eng<'_>) -> Res<Option<crate::apidoc::DocInfo>> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apidoc::current(&e).map(|(s, d)| crate::apidoc::info(&s, &d))).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn apidoc_clear(eng: Eng<'_>) -> Res<()> {
+    eng.kv_set(crate::apidoc::KV.into(), String::new());
+    Ok(())
+}
+
+/// Loads an OpenAPI / Swagger / Postman file chosen in the native dialog.
+#[tauri::command]
+pub async fn apidoc_open(app: AppHandle, eng: Eng<'_>) -> Res<Option<crate::apidoc::DocInfo>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title("Open an API file (OpenAPI, Swagger or Postman)").add_filter("API files", &["json", "yaml", "yml"]).add_filter("All files", &["*"]).blocking_pick_file()
+    })
+    .await
+    .map_err(err)?;
+    let Some(fp) = picked else { return Ok(None) };
+    apidoc_open_path(eng, fp.into_path().map_err(err)?.to_string_lossy().into_owned()).await.map(Some)
+}
+
+/// The same from a known path.
+#[tauri::command]
+pub async fn apidoc_open_path(eng: Eng<'_>, path: String) -> Res<crate::apidoc::DocInfo> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = std::path::Path::new(&path);
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let size = std::fs::metadata(p).map_err(|e| format!("Can't open {name}: {e}"))?.len();
+        if size > 60 * 1024 * 1024 {
+            return Err(format!("{name} is {} MB: too large for an API file", size / 1024 / 1024));
+        }
+        let b = std::fs::read(p).map_err(|e| format!("Can't read {name}: {e}"))?;
+        crate::apidoc::store(&e, &name, &name, String::from_utf8_lossy(&b).into_owned())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Downloads an API file (through Belchy's own client; redirects are followed).
+#[tauri::command]
+pub async fn apidoc_open_url(eng: Eng<'_>, url: String) -> Res<crate::apidoc::DocInfo> {
+    crate::guard!();
+    let mut url = url.trim().to_string();
+    if !url.contains("://") {
+        url = format!("https://{url}");
+    }
+    for _ in 0..5 {
+        let (target, path) = http::parse_absolute(&url).ok_or("Not a valid http(s) address")?;
+        let host = target.origin().split("://").nth(1).unwrap_or("").to_string();
+        let text = format!("GET {} HTTP/1.1\nHost: {host}\nAccept: application/json, application/yaml, */*\n\n", path.split('#').next().unwrap_or("/"));
+        let who = crate::apisend::who(eng.inner(), &target, "latest")?;
+        let raw = crate::apisend::dress(&http::text_to_message(&text, true, true), &who);
+        let ex = crate::client::send(&target, &raw, eng.timeout()).await.map_err(|e| format!("No answer from {}: {e:#}", target.host))?;
+        let (head, body) = crate::apidoc::split(&ex.response);
+        if let (300..=399, Some(l)) = (ex.status, head.get("location")) {
+            url = if l.contains("://") { l.to_string() } else if l.starts_with('/') { format!("{}{l}", target.origin()) } else { format!("{}{}/{l}", target.origin(), path.rsplit_once('/').map(|x| x.0).unwrap_or("")) };
+            continue;
+        }
+        if ex.status != 200 {
+            return Err(format!("{} answered {} instead of the file", target.host, ex.status));
+        }
+        let name = path.split('?').next().unwrap_or("").rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("API file").to_string();
+        return crate::apidoc::store(eng.inner(), &name, &url, String::from_utf8_lossy(&body).into_owned());
+    }
+    Err("Too many redirects".into())
+}
+
+/// The API file captured in a History entry.
+#[tauri::command]
+pub async fn apidoc_open_history(eng: Eng<'_>, id: u64) -> Res<crate::apidoc::DocInfo> {
+    crate::guard!();
+    let (url, body) = eng
+        .with_entry(id, |e| {
+            let (_, p, _) = http::request_line_parts(&e.request);
+            (format!("{}{p}", e.target.origin()), e.response.as_ref().map(|r| crate::apidoc::split(r).1))
+        })
+        .ok_or("History entry not found")?;
+    let name = url.rsplit('/').next().unwrap_or("API file").to_string();
+    crate::apidoc::store(eng.inner(), &name, &url, String::from_utf8_lossy(&body.ok_or("That entry has no response")?).into_owned())
+}
+
+/// API files that went through the proxy (swagger.json, openapi.yaml, …), newest first.
+#[tauri::command]
+pub async fn apidoc_seen(eng: Eng<'_>) -> Res<Vec<(u64, String)>> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut rows = e.summaries();
+        rows.sort_by_key(|s| std::cmp::Reverse(s.id));
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for s in rows.iter().filter(|s| s.status == Some(200) && s.length.unwrap_or(0) > 40) {
+            let p = s.path.to_ascii_lowercase();
+            let likely = ["openapi", "swagger", "api-docs", "apidocs", "postman_collection"].iter().any(|w| p.contains(w)) && !["js", "css", "html", "png", "map", "ico", "svg"].contains(&s.ext.as_str());
+            if !likely || !seen.insert((s.host.clone(), s.port, s.path.clone())) {
+                continue;
+            }
+            let body = e.with_entry(s.id, |x| x.response.as_ref().map(|r| crate::apidoc::split(r).1)).flatten().unwrap_or_default();
+            if crate::apidoc::parse(&String::from_utf8_lossy(&body), "").is_ok() {
+                out.push((s.id, format!("{}{}", crate::apidoc::origin_of(s), s.path)));
+            }
+            if out.len() >= 8 {
+                break;
+            }
+        }
+        out
+    })
+    .await
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn apidoc_compare(eng: Eng<'_>, options: crate::apidoc::CompareOptions) -> Res<crate::apidoc::Compared> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, d) = crate::apidoc::current(&e).ok_or("Open the client's API file first")?;
+        Ok(crate::apidoc::compare(&e, &d, &options))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Sends the given GET requests again without the documented login. Returns the run id; rows
+/// arrive as `apilogin:row`, then `apilogin:done`.
+#[tauri::command]
+pub async fn apidoc_check_logins(eng: Eng<'_>, ids: Vec<u64>, base: String) -> Res<u64> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move { crate::apichain::check_logins(&e, id, ids, base).await });
+    Ok(id)
+}
+
+/// A request for a documented endpoint, built from the document.
+#[tauri::command]
+pub async fn apidoc_request(eng: Eng<'_>, key: String, options: crate::apichain::ModelOptions) -> Res<(crate::http::Target, String)> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, d) = crate::apidoc::current(&e).ok_or("Open the client's API file first")?;
+        let op = d.ops.iter().find(|o| o.key == key).ok_or("This endpoint is not in the document")?;
+        let m = crate::apidoc::Matcher::new(&d.ops);
+        let rows = crate::apidoc::traffic(&e, &options.hosts, options.in_scope_only);
+        let base = crate::apidoc::find_bases(&d, &m, &options.base, &crate::apidoc::seen_paths(&rows)).into_iter().next().or_else(|| d.servers.iter().find(|s| s.contains("://")).and_then(|s| crate::apidoc::Base::parse(s)));
+        let base = base.ok_or("The document doesn't say where the API runs. Type the API address first.")?;
+        let t = base.target().ok_or("The API address is not valid")?;
+        let text = crate::apidoc::build_request(&d.root, op, &base, &Default::default(), None, crate::engine::now_ms());
+        let raw = crate::apisend::dress(&http::text_to_message(&text, true, true), &crate::apisend::who(&e, &t, "latest")?);
+        Ok((t, String::from_utf8_lossy(&raw).replace("\r\n", "\n")))
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Which endpoint gives the IDs another one needs, in the order to call them.
+#[tauri::command]
+pub async fn apichain_model(eng: Eng<'_>, options: crate::apichain::ModelOptions, fresh: bool) -> Res<crate::apichain::ModelView> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apichain::view(&crate::apichain::build(&e, &options), fresh)).await.map_err(err)
+}
+
+/// Calls the chosen endpoints in order, with real IDs. `apichain:row` events, then `apichain:done`.
+#[tauri::command]
+pub async fn apichain_run(eng: Eng<'_>, spec: crate::apichain::RunSpec) -> Res<u64> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move { crate::apichain::run(&e, id, spec).await });
+    Ok(id)
+}
+
+/// Real IDs for the request in an editor.
+#[tauri::command]
+pub async fn apichain_fill(eng: Eng<'_>, target: crate::http::Target, request: String, who: String, fresh: bool) -> Res<crate::apichain::Filled> {
+    crate::guard!();
+    crate::apichain::fill(eng.inner(), &target, &request, &who, fresh).await
+}
+
+/// Learns what an endpoint wants from its error messages. `apiteach:step` events, then
+/// `apiteach:done`.
+#[tauri::command]
+pub async fn apiteach_run(eng: Eng<'_>, spec: crate::apiteach::TeachSpec) -> Res<u64> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    if let Some(t) = &spec.target {
+        eng.coverage.touch(eng.inner(), "Learn an endpoint", t, spec.request.as_bytes());
+    }
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move { crate::apiteach::run(&e, id, spec).await });
+    Ok(id)
+}
+
+/// Follows IDs and links from the GET endpoints until nothing new appears. `apicrawl:row` events,
+/// then `apicrawl:done`.
+#[tauri::command]
+pub async fn apicrawl_run(eng: Eng<'_>, spec: crate::apicrawl::CrawlSpec) -> Res<u64> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move { crate::apicrawl::run(&e, id, spec).await });
+    Ok(id)
+}
+
+/// Every resource against GET, POST, PUT, PATCH and DELETE.
+#[tauri::command]
+pub async fn apigrid_build(eng: Eng<'_>, options: crate::apichain::ModelOptions) -> Res<crate::apigrid::Grid> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apigrid::build(&e, &options)).await.map_err(err)
+}
+
+/// Checks the open squares. `apigrid:row` events, then `apigrid:done`.
+#[tauri::command]
+pub async fn apigrid_run(eng: Eng<'_>, spec: crate::apigrid::GridSpec) -> Res<u64> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move { crate::apigrid::run(&e, id, spec).await });
+    Ok(id)
+}
+
+/// A request for one square, for Repeater.
+#[tauri::command]
+pub async fn apigrid_request(eng: Eng<'_>, key: String, method: String, options: crate::apichain::ModelOptions) -> Res<(crate::http::Target, String)> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apigrid::request(&e, &key, &method, &options)).await.map_err(err)?
+}
+
+/// Params › Discover › Every captured request: what there is to look at.
+#[tauri::command]
+pub async fn params_queue(eng: Eng<'_>, options: crate::paramqueue::QueueOptions) -> Res<crate::paramqueue::Queue> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::paramqueue::build(&e, &options)).await.map_err(err)
+}
+
+/// A captured request with the chosen login in place of its own: "latest", "none" or a test
+/// account's id. What makes a server answer "not changed" or with a part goes too.
+#[tauri::command]
+pub async fn api_login(eng: Eng<'_>, entry: u64, who: String) -> Res<(crate::http::Target, String)> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (t, raw) = e.with_entry(entry, |x| (x.target.clone(), x.request.clone())).ok_or("This request is no longer in History")?;
+        let raw = crate::apisend::relogin(&e, &t, &raw, &who)?;
+        Ok((t, String::from_utf8_lossy(&raw).replace("\r\n", "\n")))
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Invisible proxying: listener / DNS state and the host names seen.
 #[tauri::command]
 pub async fn invisible_status() -> Res<crate::invisible::InvStatus> {
@@ -514,6 +771,9 @@ pub struct SendReq {
     target: Target,
     text: String,
     update_cl: bool,
+    /// the tool that repeats a request many times: sends at the allowed speed, named in Coverage
+    #[serde(default)]
+    tool: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -527,9 +787,12 @@ pub struct SendResp {
 #[tauri::command]
 pub async fn repeater_send(eng: Eng<'_>, req: SendReq) -> Res<SendResp> {
     crate::guard!();
-    eng.coverage.touch(eng.inner(), "Repeater", &req.target, req.text.as_bytes());
+    eng.coverage.touch(eng.inner(), req.tool.as_deref().unwrap_or("Repeater"), &req.target, req.text.as_bytes());
     if req.target.host.trim().is_empty() {
         return Err("No target host set".into());
+    }
+    if req.tool.is_some() {
+        crate::throttle::wait(&req.target.host).await;
     }
     // {{oob}} → a fresh out-of-band callback URL, correlated to this Repeater request
     let url = format!("{}{}", req.target.origin(), http::request_line_parts(req.text.as_bytes()).1);
@@ -658,10 +921,35 @@ pub async fn fuzz_pick_file(app: AppHandle) -> Res<Option<crate::payloadfile::Fi
     Ok(Some(list.info()))
 }
 
-/// Brute-forces an HS256/384/512 JWT secret against the built-in list or a wordlist file (offline).
+/// Tries the secrets Belchy knows on an HS256/384/512 token (offline, takes milliseconds).
 #[tauri::command]
-pub async fn jwt_crack(token: String, file: Option<String>) -> Res<Option<String>> {
-    tauri::async_runtime::spawn_blocking(move || crate::jwt::crack(&token, file.as_deref().map(std::path::Path::new))).await.map_err(err)?
+pub async fn jwt_crack(token: String, hints: Option<Vec<String>>) -> Res<Option<crate::jwt::Found>> {
+    tauri::async_runtime::spawn_blocking(move || crate::jwt::quick(&token, &hints.unwrap_or_default())).await.map_err(err)?
+}
+
+/// Searches a wordlist file for the secret in the background: `jwtcrack:progress` / `jwtcrack:done`.
+#[tauri::command]
+pub async fn jwt_crack_file(app: AppHandle, token: String, file: String, name: String) -> Res<u64> {
+    let id = crate::engine::now_ms();
+    std::thread::spawn(move || crate::jwt::search_job(app, id, token, file, name));
+    Ok(id)
+}
+
+/// Sends the versions of a token the page prepared and says which ones are accepted. Streams
+/// `authtest:row` events and a final `authtest:done`.
+#[tauri::command]
+pub async fn authtest_run(eng: Eng<'_>, plan: crate::authtest::Plan) -> Res<u64> {
+    crate::guard!();
+    if plan.target.host.trim().is_empty() {
+        return Err("No target host set".into());
+    }
+    eng.coverage.touch(eng.inner(), &plan.title, &plan.target, plan.baseline.as_bytes());
+    let e = eng.inner().clone();
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move {
+        crate::authtest::run(&e, id, plan).await;
+    });
+    Ok(id)
 }
 
 /// Line count / size of a payload file (re-checked when a saved Fuzzer config is opened).
@@ -1615,7 +1903,15 @@ pub async fn assistant_config(eng: Eng<'_>) -> Res<crate::assistant::ConfigView>
 
 #[tauri::command]
 pub async fn assistant_config_set(app: tauri::AppHandle, eng: Eng<'_>, config: crate::assistant::ConfigInput) -> Res<crate::assistant::ConfigView> {
+    let before = eng.assistant.config().prices;
     let v = eng.assistant.set(config).map_err(|e| format!("{e:#}"))?;
+    // a new price also counts for the calls already made in this project
+    let cfg = eng.assistant.config();
+    let models: std::collections::BTreeSet<&String> = before.keys().chain(cfg.prices.keys()).filter(|m| before.get(*m) != cfg.prices.get(*m)).collect();
+    if models.into_iter().fold(false, |any, m| eng.ai_usage.reprice(m, cfg.price_for(m)) || any) {
+        eng.persist_ai_usage();
+        let _ = tauri::Emitter::emit(&app, "ai:usage", eng.ai_usage.view());
+    }
     // a new model / endpoint / job routing changes where calls go: the AI privacy card and badge re-check
     let _ = tauri::Emitter::emit(&app, "ai-privacy-changed", ());
     Ok(v)
@@ -1745,7 +2041,7 @@ pub async fn client_cert_import(eng: Eng<'_>, hosts: String, label: String, pem:
     let eng = eng.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<crate::upstream::ClientCertRule, String> {
         let text = match (pem, p12) {
-            (Some(p), _) if !p.trim().is_empty() => p,
+            (Some(p), _) if !p.trim().is_empty() => crate::upstream::open_pem(&p, password.as_deref().unwrap_or("")).map_err(|e| format!("{e:#}"))?,
             (_, Some(b)) => {
                 let bytes = base64::engine::general_purpose::STANDARD.decode(b.trim()).map_err(|e| format!("bad .p12 data: {e}"))?;
                 crate::upstream::p12_to_pem(&bytes, password.as_deref().unwrap_or("")).map_err(|e| format!("{e:#}"))?
@@ -1794,7 +2090,7 @@ pub async fn token_windows_rule(hosts: String, label: String, thumbprint: String
         let id = crate::tokenauth::load_windows_identity("probe", &thumbprint).map_err(|e| format!("{e:#}"))?;
         let (subject, issuer, not_after, fingerprint) = crate::upstream::describe(&id.chain[0]);
         Ok(crate::upstream::ClientCertRule {
-            id: format!("win-{}", &thumbprint[..thumbprint.len().min(12)]),
+            id: format!("win-{}-{}", &thumbprint[..thumbprint.len().min(12)], crate::engine::now_ms() % 100_000),
             enabled: true,
             hosts: hosts.trim().to_string(),
             label: if label.trim().is_empty() { subject.clone() } else { label.trim().to_string() },
@@ -1815,18 +2111,84 @@ pub async fn token_windows_rule(hosts: String, label: String, thumbprint: String
 
 /// Lists the certificates on a PKCS#11 token (vendor module + PIN). Cross-platform (Linux/Windows).
 #[tauri::command]
-pub async fn token_list_pkcs11(module: String, pin: String) -> Res<Vec<crate::tokenauth::TokenCert>> {
-    tauri::async_runtime::spawn_blocking(move || crate::tokenauth::list_pkcs11(&module, &pin).map_err(|e| format!("{e:#}")))
+pub async fn token_list_pkcs11(module: String, token: Option<String>, pin: String, last_try: Option<bool>) -> Res<Vec<crate::tokenauth::TokenCert>> {
+    tauri::async_runtime::spawn_blocking(move || crate::tokenauth::list_pkcs11(&module, &token.unwrap_or_default(), &pin, last_try.unwrap_or(false)).map_err(|e| format!("{e:#}")))
         .await
         .map_err(err)?
 }
 
+/// The PKCS#11 modules of token makers installed on this computer (only looks for the files).
+#[tauri::command]
+pub async fn token_modules() -> Res<Vec<crate::tokenauth::Module>> {
+    tauri::async_runtime::spawn_blocking(crate::tokenauth::installed_modules).await.map_err(err)
+}
+
+/// Chooses a PKCS#11 module by hand (a token whose maker isn't in the list).
+#[tauri::command]
+pub async fn token_pick_module(app: AppHandle) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog().file().set_title("Choose the PKCS#11 module of the token").add_filter("Modules", &["dll", "so"]).add_filter("All files", &["*"]).blocking_pick_file()
+    })
+    .await
+    .map_err(err)?;
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
+}
+
+/// The tokens a module sees, with the state of their PIN and the certificates that can be read
+/// without it. No login.
+#[tauri::command]
+pub async fn token_slots(module: String) -> Res<Vec<crate::tokenauth::TokenSlot>> {
+    tauri::async_runtime::spawn_blocking(move || crate::tokenauth::slots_pkcs11(&module).map_err(|e| format!("{e:#}"))).await.map_err(err)?
+}
+
+/// Logs a rule's token out: the PIN is forgotten and asked again on the next use.
+#[tauri::command]
+pub async fn token_logout(eng: Eng<'_>, id: String) -> Res<()> {
+    let eng = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let s = eng.settings();
+        let r = s.client_certs.iter().find(|r| r.id == id).cloned().ok_or("No such certificate")?;
+        match r.source.as_str() {
+            "pkcs11" => crate::tokenauth::logout_pkcs11(&r.module, &r.token),
+            "windows" => crate::tokenauth::logout_windows(&r.thumbprint),
+            _ => return Err("This certificate is not on a token".into()),
+        }
+        eng.set_settings(s).map_err(err) // reloads the certificates and closes open connections
+    })
+    .await
+    .map_err(err)?
+}
+
+/// The state of every client certificate rule: ready, needs the PIN, unplugged, expired …
+#[tauri::command]
+pub async fn client_cert_status(eng: Eng<'_>) -> Res<Vec<crate::certs::Status>> {
+    let eng = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::certs::status(&eng.data_dir, &eng.settings().client_certs)).await.map_err(err)
+}
+
+/// Connects to an address without and with a certificate and says what the server makes of it.
+/// Without `id` it only finds out whether the server asks for one.
+#[tauri::command]
+pub async fn client_cert_test(app: AppHandle, eng: Eng<'_>, id: Option<String>, address: String) -> Res<crate::certs::Test> {
+    crate::guard!();
+    crate::tokenauth::set_parent_window(main_hwnd(&app));
+    let s = eng.settings();
+    let rule = match &id {
+        Some(id) => Some(s.client_certs.iter().find(|r| r.id == *id).cloned().ok_or("No such certificate")?),
+        None => None,
+    };
+    crate::certs::test(&eng.data_dir, rule.as_ref(), &address, eng.timeout().min(std::time::Duration::from_secs(20))).await
+}
+
 /// Unlocks a PKCS#11 identity (PIN kept in memory only) and builds its client-cert rule.
 #[tauri::command]
-pub async fn token_pkcs11_rule(hosts: String, label: String, module: String, key_id: String, pin: String, tls12_only: bool) -> Res<crate::upstream::ClientCertRule> {
+pub async fn token_pkcs11_rule(hosts: String, label: String, module: String, token: Option<String>, key_id: String, pin: String, tls12_only: bool, last_try: Option<bool>) -> Res<crate::upstream::ClientCertRule> {
     tauri::async_runtime::spawn_blocking(move || -> Result<crate::upstream::ClientCertRule, String> {
-        let rule_id = format!("p11-{}", key_id.chars().take(12).collect::<String>());
-        let info = crate::tokenauth::unlock_pkcs11(&rule_id, &module, &key_id, &pin).map_err(|e| format!("{e:#}"))?;
+        let token = token.unwrap_or_default();
+        // the time makes it unique: one certificate can have several rules
+        let rule_id = format!("p11-{}-{}", key_id.chars().take(12).collect::<String>(), crate::engine::now_ms() % 100_000);
+        let info = crate::tokenauth::unlock_pkcs11(&module, &token, &key_id, &pin, last_try.unwrap_or(false)).map_err(|e| format!("{e:#}"))?;
         Ok(crate::upstream::ClientCertRule {
             id: rule_id,
             enabled: true,
@@ -1839,6 +2201,7 @@ pub async fn token_pkcs11_rule(hosts: String, label: String, module: String, key
             source: "pkcs11".into(),
             module,
             key_id,
+            token,
             // the token told us it lacks PSS, or the user forced it
             tls12_only: tls12_only || info.tls12,
             ..Default::default()
@@ -1850,12 +2213,13 @@ pub async fn token_pkcs11_rule(hosts: String, label: String, module: String, key
 
 /// Re-unlocks an existing PKCS#11 client-cert rule after a restart (the PIN is never stored).
 #[tauri::command]
-pub async fn token_pkcs11_unlock(eng: Eng<'_>, id: String, module: String, key_id: String, pin: String) -> Res<()> {
+pub async fn token_pkcs11_unlock(eng: Eng<'_>, id: String, pin: String, last_try: Option<bool>) -> Res<()> {
     let eng = eng.inner().clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        crate::tokenauth::unlock_pkcs11(&id, &module, &key_id, &pin).map_err(|e| format!("{e:#}"))?;
-        // reload settings so configure() picks up the now-unlocked identity
         let s = eng.settings();
+        let r = s.client_certs.iter().find(|r| r.id == id).ok_or("No such certificate")?;
+        crate::tokenauth::unlock_pkcs11(&r.module, &r.token, &r.key_id, &pin, last_try.unwrap_or(false)).map_err(|e| format!("{e:#}"))?;
+        // reload settings so configure() picks up the now-unlocked identity
         eng.set_settings(s).map_err(err)
     })
     .await
@@ -2184,6 +2548,13 @@ pub async fn vault_set_password(eng: Eng<'_>, current: Option<String>, new: Opti
 #[tauri::command]
 pub async fn vault_list(eng: Eng<'_>) -> Res<Vec<crate::vault::AccountSummary>> {
     Ok(eng.vault.list())
+}
+
+/// The newest cookies and login headers sent to this address (Repeater › Change many tabs).
+#[tauri::command]
+pub async fn latest_login(eng: Eng<'_>, target: crate::http::Target) -> Res<Vec<(String, String)>> {
+    crate::guard!();
+    Ok(crate::jsrecon::session_headers(&eng, &target))
 }
 
 #[tauri::command]
@@ -2592,9 +2963,10 @@ fn main_hwnd(app: &AppHandle) -> isize {
 
 /// OK in the prompt: use this certificate for `host` — log the token in (its PIN dialog opens in
 /// front of the prompt), then remember it for this session or always, and release the waiting
-/// connections so the page loads.
+/// connections so the page loads. `rule` instead of `thumbprint`: a certificate file that was just
+/// imported, or a PKCS#11 token that was just unlocked.
 #[tauri::command]
-pub async fn clientcert_choose(app: AppHandle, eng: Eng<'_>, host: String, thumbprint: String, remember: String, tls12_only: bool) -> Res<()> {
+pub async fn clientcert_choose(app: AppHandle, eng: Eng<'_>, host: String, thumbprint: String, rule: Option<crate::upstream::ClientCertRule>, remember: String, tls12_only: bool) -> Res<()> {
     use tauri::Emitter;
     // the token's PIN dialog opens in front of the prompt the user just clicked OK in
     let prompt = window_hwnd(&app, &crate::certprompt::window_label(&host));
@@ -2603,13 +2975,19 @@ pub async fn clientcert_choose(app: AppHandle, eng: Eng<'_>, host: String, thumb
     }
     let host_tag: String = { use sha2::Digest; sha2::Sha256::digest(host.as_bytes()).iter().take(3).map(|b| format!("{b:02x}")).collect() };
     let rule_id = format!("win-{}-{host_tag}", &thumbprint[..thumbprint.len().min(12)]);
-    let (rid, tp) = (rule_id.clone(), thumbprint.clone());
-    let loaded = tauri::async_runtime::spawn_blocking(move || crate::tokenauth::windows_identity_cached(&rid, &tp)).await.map_err(err)?;
+    let given = rule;
+    let (rid, tp, g, dir) = (rule_id.clone(), thumbprint.clone(), given.clone(), eng.data_dir.clone());
+    let loaded = tauri::async_runtime::spawn_blocking(move || match g {
+        Some(r) => crate::certs::load(&dir, &r),
+        None => crate::tokenauth::windows_identity_cached(&rid, &tp),
+    })
+    .await
+    .map_err(err)?;
     let result: Result<(), String> = async {
         let mut identity = loaded.map_err(|e| format!("{e:#}"))?;
         crate::certprompt::ensure_unlocked(&identity).await.map_err(|e| format!("{e:#}"))?;
         let (subject, issuer, not_after, fingerprint) = crate::upstream::describe(&identity.chain[0]);
-        let rule = crate::upstream::ClientCertRule {
+        let rule = given.map(|r| crate::upstream::ClientCertRule { enabled: true, hosts: host.clone(), tls12_only: tls12_only || r.tls12_only, ..r }).unwrap_or(crate::upstream::ClientCertRule {
             id: rule_id,
             enabled: true,
             hosts: host.clone(),
@@ -2624,7 +3002,7 @@ pub async fn clientcert_choose(app: AppHandle, eng: Eng<'_>, host: String, thumb
             // a site that asked for the certificate on a specific page keeps using SChannel
             late_cert: crate::latecert::enabled(&host),
             ..Default::default()
-        };
+        });
         if remember == "always" {
             let mut s = eng.settings();
             // a newer choice for this exact host replaces the older one
@@ -2633,9 +3011,15 @@ pub async fn clientcert_choose(app: AppHandle, eng: Eng<'_>, host: String, thumb
             eng.set_settings(s.clone()).map_err(err)?;
             let _ = app.emit("settings:changed", &s);
         } else {
-            identity.force_tls12 = tls12_only;
-            identity.late_cert = crate::latecert::enabled(&host);
+            identity.force_tls12 = rule.tls12_only;
+            identity.late_cert = rule.late_cert;
+            let (file, id) = (rule.file.clone(), rule.id.clone());
             crate::upstream::add_session_identity(rule, identity);
+            if !file.is_empty() {
+                let path = crate::upstream::cert_dir(&eng.data_dir).join(file);
+                crate::upstream::keep_session_pem(&id, std::fs::read_to_string(&path).map_err(err)?);
+                let _ = std::fs::remove_file(path);
+            }
             let _ = app.emit("clientcert:session", ());
         }
         Ok(())
@@ -2679,6 +3063,12 @@ pub async fn client_cert_sessions() -> Res<CertSessions> {
     Ok(CertSessions { rules: crate::upstream::session_rules(), declined: crate::certprompt::declined_hosts(), late: crate::latecert::hosts() })
 }
 
+/// "Save" on a session-only certificate: returns its rule, ready to go into Settings.
+#[tauri::command]
+pub async fn client_cert_keep_session(eng: Eng<'_>, id: String) -> Res<crate::upstream::ClientCertRule> {
+    crate::upstream::take_session_rule(&eng.data_dir, &id).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 pub async fn client_cert_forget_session(id: String) -> Res<()> {
     crate::upstream::remove_session_identity(&id);
@@ -2710,11 +3100,13 @@ pub async fn ai_budget_set(eng: Eng<'_>, usd: f64, tokens: u64) -> Res<crate::ai
     Ok(v)
 }
 
+/// Zeroes the counters, or (`cache`) forgets the saved answers and leaves the counters alone.
 #[tauri::command]
 pub async fn ai_usage_reset(eng: Eng<'_>, cache: bool) -> Res<crate::aiuse::UsageView> {
-    eng.ai_usage.reset();
     if cache {
         eng.ai_usage.clear_cache();
+    } else {
+        eng.ai_usage.reset();
     }
     eng.persist_ai_usage();
     let v = eng.ai_usage.view();
