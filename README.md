@@ -5,6 +5,11 @@
 
 <h4 align="center">An intercepting HTTP(S) proxy for web application testing, built for speed.<br>Burp Pro-style tools on a Rust engine, in a desktop app that stays responsive at 100k requests.</h4>
 
+<p align="center">
+  <a href="assets/video/belchy.mp4"><img src="assets/video/belchy-preview.webp" width="100%" alt="Belchy in 30 seconds: a request is caught, changed in Repeater, tried with every number in Intruder, checked and explained"></a>
+  <br><em>Belchy in 30 seconds. Click it to watch the video with sound.</em>
+</p>
+
 <div align="center">
 
 ![Rust](https://img.shields.io/badge/Rust-stable-DEA584?style=flat-square&logo=rust&logoColor=white) ![Tauri](https://img.shields.io/badge/Tauri-2-24C8D8?style=flat-square&logo=tauri&logoColor=white) ![rustls](https://img.shields.io/badge/TLS-rustls-6E4A7E?style=flat-square) ![MongoDB](https://img.shields.io/badge/MongoDB-projects-47A248?style=flat-square&logo=mongodb&logoColor=white) ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white) ![Kali](https://img.shields.io/badge/Kali-Linux-557C94?style=flat-square&logo=kalilinux&logoColor=white) ![Firefox](https://img.shields.io/badge/Firefox-extension-FF7139?style=flat-square&logo=firefoxbrowser&logoColor=white)
