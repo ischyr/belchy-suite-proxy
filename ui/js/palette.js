@@ -18,11 +18,12 @@ import { getEntry } from './actions.js';
 import { featureOn } from './edition.js';
 import { looksLikeIntent, looksLikeQuestion } from './nlplan.js';
 import { planView } from './nlrun.js';
+import { openFinding } from './findingsave.js';
 
 let cfg = null; // { views, titles, show, active(), actions() }
 let ui = null; // the open palette
 
-const GROUPS = ['AI', 'Recent', 'This request', 'This page', 'Actions', 'Pages', 'Settings', 'Issues', 'Requests', 'Guide', 'Help'];
+const GROUPS = ['AI', 'Recent', 'This request', 'This page', 'Actions', 'Pages', 'Settings', 'Findings', 'Issues', 'Requests', 'Guide', 'Help'];
 const MRU_KEY = 'pal.mru';
 // what an empty palette offers first for the current request
 const PREFER = ['Send to Repeater', 'Send to Intruder', 'Run active checks', 'Minimize request', 'Copy as curl command', 'Copy URL'];
@@ -170,6 +171,19 @@ function issueItems(list) {
   }));
 }
 
+function findingItems(list) {
+  return list.map((f) => ({
+    id: 'finding:' + f.id,
+    group: 'Findings',
+    label: f.title,
+    sub: f.url,
+    sev: f.severity,
+    ic: 'proof',
+    keywords: `finding ${f.severity} ${f.status.replace(/_/g, ' ')}`,
+    action: () => openFinding(f.id),
+  }));
+}
+
 // ------------------------------------------------------------------------------------- matching
 
 const isWordStart = (s, i) => i === 0 || !/[a-z0-9]/.test(s[i - 1]);
@@ -240,10 +254,10 @@ function parse(raw) {
     only = new Set(['AI']);
     q = q.replace(/^(ai|ask)\s+/i, '');
   } else {
-    const w = /^(issues?|reqs?|requests?|guide|help|go|page)\s+(.*)$/i.exec(q);
+    const w = /^(findings?|issues?|reqs?|requests?|guide|help|go|page)\s+(.*)$/i.exec(q);
     if (w) {
       const k = w[1].toLowerCase();
-      only = new Set([k.startsWith('issue') ? 'Issues' : k.startsWith('req') ? 'Requests' : k === 'guide' ? 'Guide' : k === 'help' ? 'Help' : 'Pages']);
+      only = new Set([k.startsWith('find') ? 'Findings' : k.startsWith('issue') ? 'Issues' : k.startsWith('req') ? 'Requests' : k === 'guide' ? 'Guide' : k === 'help' ? 'Help' : 'Pages']);
       q = w[2];
       if (only.has('Requests') && /^\d+$/.test(q.trim())) { idWanted = +q.trim(); q = ''; }
     }
@@ -258,7 +272,7 @@ function mru() {
 }
 
 function remember(id) {
-  if (!id || /^(req|issue):/.test(id)) return; // these change all the time
+  if (!id || /^(req|issue|finding):/.test(id)) return; // these change all the time
   save(MRU_KEY, [id, ...mru().filter((x) => x !== id)].slice(0, 12));
 }
 
@@ -270,6 +284,7 @@ export function openPalette(initial = '') {
   const ctx = requestContext();
   const base = staticCommands(ctx);
   let issues = null;
+  let findings = null;
   let results = [];
   let cur = 0;
   let mouseArmed = false;
@@ -317,6 +332,7 @@ export function openPalette(initial = '') {
       base.forEach(add);
       if (tokens.length || only) {
         if (want('Issues') && issues) issueItems(issues).forEach(add);
+        if (want('Findings') && findings) findingItems(findings).forEach(add);
         if (want('Requests')) requestItems(tokens, idWanted, only ? 60 : 12).forEach((it) => scored.push({ it, s: (tokens.length ? Math.max(0, score(it, tokens, text)) : 0) + (it.bonus || 0) }));
         if (tokens.length && want('Guide')) guideItems().forEach(add);
         if (tokens.length && want('Help')) helpItems().forEach(add);
@@ -477,6 +493,10 @@ export function openPalette(initial = '') {
       if (ui && ui.render === render && input.value.trim()) render();
     })
     .catch(() => { issues = []; });
+  invoke('finding_list').then((l) => {
+    findings = l;
+    if (l.length && ui && ui.render === render && input.value.trim()) render();
+  }).catch(() => {});
 }
 
 function close(restoreFocus) {

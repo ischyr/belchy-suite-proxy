@@ -353,7 +353,7 @@ pub fn job_label(job: Job) -> &'static str {
     match job {
         Job::Chat => "Chat (Assistant, copilot, Ctrl+K, Ask)",
         Job::Passive => "Passive (live notes, IDOR triage)",
-        Job::Agent => "Agent (Autopilot, AI scan)",
+        Job::Agent => "Agent (Autopilot, AI scan, Test cases)",
     }
 }
 

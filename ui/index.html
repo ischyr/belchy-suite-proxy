@@ -63,6 +63,7 @@
         <button class="nav-item" data-view="scanning" title="Scanning: web estate discovery across address ranges"><i data-icon="radar"></i><span>Scanning</span></button>
         <button class="nav-item" data-view="checks" title="Checks &amp; issues  (Alt+8)"><i data-icon="shieldcheck"></i><span>Checks</span><b class="badge" id="checks-badge" hidden></b></button>
         <button class="nav-item" data-view="aiscan" title="AI scan: the model picks what to check on each in-scope request (OWASP Top 10) and checks it"><i data-icon="spark"></i><span>AI scan</span></button>
+        <button class="nav-item" data-view="testcases" title="Test cases: use a feature normally, and the AI lists what to try on it"><i data-icon="checklist"></i><span>Test cases</span></button>
         <button class="nav-item" data-view="authz" title="Access control  (Alt+9)"><i data-icon="key"></i><span>Access</span></button>
         <button class="nav-item" data-view="authmatrix" title="Auth matrix: replay the history as every test account and spot broken access control"><i data-icon="matrix"></i><span>Matrix</span></button>
         <button class="nav-item" data-view="idor" title="IDOR watch: one test account receiving another account's data, spotted passively"><i data-icon="users"></i><span>IDOR</span></button>
@@ -74,6 +75,7 @@
         <button class="nav-item" data-view="cves" title="Known vulnerabilities: versions seen in traffic, matched against an offline CVE list, with public exploits"><i data-icon="bug"></i><span>Known CVEs</span></button>
         <button class="nav-item" data-view="nuclei" title="Run Nuclei templates (community library or your own) against your targets"><i data-icon="nuclei"></i><span>Nuclei</span></button>
         <div class="rail-caption">Tools</div>
+        <button class="nav-item" data-view="findings" title="Findings: what you have proven, with the requests that prove it"><i data-icon="proof"></i><span>Findings</span></button>
         <button class="nav-item" data-view="coverage" title="Coverage map: every endpoint, what was tested, coverage per host"><i data-icon="pie"></i><span>Coverage</span></button>
         <button class="nav-item" data-view="checklist" title="Testing checklist: OWASP WSTG + Top 10, ticked per project"><i data-icon="checklist"></i><span>Checklist</span></button>
         <button class="nav-item" data-view="decoder" title="Decoder  (Alt+0)"><i data-icon="decoder"></i><span>Decoder</span></button>
@@ -81,7 +83,7 @@
         <button class="nav-item" data-view="organizer" title="Organizer — parked requests"><i data-icon="organizer"></i><span>Organizer</span></button>
         <button class="nav-item" data-view="wordlists" title="Wordlist library"><i data-icon="wordlist"></i><span>Wordlists</span></button>
         <button class="nav-item" data-view="jsrecon" title="JS analyzer — API calls, routes, GraphQL, flags and secrets in the app's JavaScript, matched against what was requested"><i data-icon="search"></i><span>JS analyzer</span></button>
-        <button class="nav-item" data-view="apispec" title="API spec: an OpenAPI document built from your traffic"><i data-icon="file"></i><span>API spec</span></button>
+        <button class="nav-item" data-view="apispec" title="API: import an OpenAPI, Swagger or Postman file, then try and test its endpoints"><i data-icon="file"></i><span>API</span></button>
         <button class="nav-item" data-view="extensions" title="Extensions"><i data-icon="puzzle"></i><span>Extensions</span></button>
       </nav>
       <div class="nav-bottom">
@@ -127,6 +129,8 @@
         <section class="view" id="view-dashboard"></section>
         <section class="view" id="view-sitemap"></section>
         <section class="view" id="view-untouched"></section>
+        <section class="view" id="view-findings"></section>
+        <section class="view" id="view-testcases"></section>
         <section class="view" id="view-files"></section>
         <section class="view" id="view-graph"></section>
         <section class="view" id="view-history"></section>
@@ -183,6 +187,7 @@
       <span class="sb-item" id="sb-requests">0 requests</span>
       <span class="sb-item" id="sb-intercept">Intercept off</span>
       <button class="sb-item sb-btn sb-jobs" id="sb-jobs" title="Every running attack, scan and probe: progress, pause, stop (Alt+J)"></button>
+      <button class="sb-item sb-btn" id="sb-rec" title="Belchy notes which requests the feature makes. Click to stop and write test cases for it." hidden></button>
       <button class="sb-item sb-btn sb-ai" id="sb-ai" hidden></button>
       <button class="sb-item sb-btn" id="sb-privacy" title="Addresses, names, cookies and tokens are blurred in every Belchy window. Click or press F8 to show them." hidden></button>
       <div class="spacer"></div>

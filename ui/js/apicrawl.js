@@ -1,4 +1,4 @@
-// API spec ▸ Crawl: starts with the GET endpoints that are known, takes IDs and links from the JSON
+// API ▸ Crawl: starts with the GET endpoints that are known, takes IDs and links from the JSON
 // answers, calls what they lead to, and goes on until nothing new appears (backend: apicrawl.rs).
 import { h, toast, split, esc, contextMenu, copyText, statusClass, debounce, toggleSwitch, store, save } from './util.js';
 import * as es from './emptystate.js';

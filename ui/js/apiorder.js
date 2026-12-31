@@ -1,4 +1,4 @@
-// API spec ▸ Right order: which endpoint gives the IDs another one needs, and calling them in that
+// API ▸ Right order: which endpoint gives the IDs another one needs, and calling them in that
 // order with real, fresh IDs (backend: apichain.rs).
 import { h, toast, split, esc, contextMenu, copyText, statusClass, debounce, confirmDialog, toggleSwitch } from './util.js';
 import * as es from './emptystate.js';

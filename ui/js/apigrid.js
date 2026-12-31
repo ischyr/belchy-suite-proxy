@@ -1,4 +1,4 @@
-// API spec ▸ Missing squares: every resource against GET, POST, PUT, PATCH and DELETE, filled from
+// API ▸ Missing squares: every resource against GET, POST, PUT, PATCH and DELETE, filled from
 // the traffic, the API file and the checks made here (backend: apigrid.rs).
 import { h, toast, split, esc, contextMenu, copyText, debounce, confirmDialog, toggleSwitch, statusClass } from './util.js';
 import * as es from './emptystate.js';

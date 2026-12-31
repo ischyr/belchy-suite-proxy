@@ -3,12 +3,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use parking_lot::Mutex;
+use std::sync::Arc;
+
+use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
 use crate::http::{self, Target};
+use crate::stoprules::{Compiled, Rules, RulesView};
 
 const EDIT_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -62,6 +65,10 @@ pub struct Intercept {
     responses: AtomicBool,
     next: AtomicU64,
     queue: Mutex<Vec<Pending>>,
+    /// what to stop (project data)
+    rules: RwLock<Arc<Compiled>>,
+    /// a counter update is on its way to the page
+    telling: AtomicBool,
 }
 
 impl Intercept {
@@ -71,7 +78,43 @@ impl Intercept {
             responses: AtomicBool::new(false),
             next: AtomicU64::new(0),
             queue: Mutex::new(Vec::new()),
+            rules: RwLock::new(Arc::new(Compiled::default())),
+            telling: AtomicBool::new(false),
         }
+    }
+
+    pub fn rules(&self) -> Arc<Compiled> {
+        self.rules.read().clone()
+    }
+
+    /// Replaces the rules. `fresh`: start counting again (another project, intercept switched on).
+    pub fn set_rules(&self, app: &AppHandle, r: &Rules, fresh: bool) -> RulesView {
+        let view = {
+            let mut g = self.rules.write();
+            let old = g.clone();
+            *g = Arc::new(Compiled::new(r, (!fresh).then_some(&*old)));
+            g.view()
+        };
+        let _ = app.emit("intercept:rules", &view);
+        view
+    }
+
+    /// Counters changed: tells the page, a few times a second at most.
+    pub fn tell_counts(app: &AppHandle, eng: &Arc<crate::engine::Engine>) {
+        if eng.intercept.telling.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (app, eng) = (app.clone(), eng.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            eng.intercept.telling.store(false, Ordering::SeqCst);
+            let _ = app.emit("intercept:rules", eng.intercept.rules().view());
+        });
+    }
+
+    /// The waiting messages: (iid, history id, kind, target, bytes).
+    pub fn held(&self) -> Vec<(u64, u64, Kind, Target, Vec<u8>)> {
+        self.queue.lock().iter().map(|p| (p.iid, p.entry_id, p.kind, p.target.clone(), p.raw.clone())).collect()
     }
 
     pub fn enabled(&self) -> bool {
@@ -88,8 +131,12 @@ impl Intercept {
     }
 
     pub fn set(&self, app: &AppHandle, enabled: bool, responses: bool) {
-        self.enabled.store(enabled, Ordering::SeqCst);
+        let was = self.enabled.swap(enabled, Ordering::SeqCst);
         self.responses.store(responses, Ordering::SeqCst);
+        if enabled && !was {
+            let r = self.rules().rules();
+            self.set_rules(app, &r, true);
+        }
         let _ = app.emit("intercept:state", StateEvent { enabled, responses });
         if !enabled {
             self.release_all(app);

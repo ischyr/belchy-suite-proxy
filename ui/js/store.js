@@ -26,6 +26,7 @@ export const state = {
   intercept: false,
   interceptResponses: false,
   queue: [],
+  stopRules: { only: false, list: [], passed: 0 }, // what Intercept stops (stoprules.js)
   ca: null,
   version: '',
   platform: 'windows', // 'windows' | 'linux' | 'macos'

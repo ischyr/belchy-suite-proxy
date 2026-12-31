@@ -9,7 +9,7 @@ export const TOOL_LABEL = {
   cors: 'CORS tester', jwt: 'JWT editor', oauth: 'OAuth analyzer', xxe: 'XXE tester',
   upload: 'Upload tester', headers: 'Security headers', authmatrix: 'Auth matrix', authz: 'Access control',
   idor: 'IDOR hunter', ratelimit: 'Rate limit', params: 'Param discovery', bypasser: '403 bypass',
-  jsrecon: 'JS analyzer', apispec: 'API spec', nuclei: 'Nuclei', soap: 'SOAP/XML', repeater: 'Repeater',
+  jsrecon: 'JS analyzer', apispec: 'API', nuclei: 'Nuclei', soap: 'SOAP/XML', repeater: 'Repeater',
   intruder: 'Intruder', comparer: 'Comparer', scanning: 'Scanning',
 };
 
@@ -72,8 +72,8 @@ export const GROUPS = [
     { name: 'GraphQL introspection', sev: 'medium', match: ['graphql-introspection'] },
     { name: 'GraphQL field suggestions', sev: 'low', match: ['graphql-field-suggestions'] },
     { name: 'JSONP endpoints', sev: 'low', match: ['jsonp-endpoint'] },
-    { name: 'OpenAPI / Swagger exposed', sev: 'low', match: ['openapi-exposed'], tool: 'apispec', note: 'API spec › Compare with a file loads it from the traffic and lists endpoints nobody called.' },
-    { name: 'Unsecured API endpoint / no auth', sev: 'high', tool: 'authmatrix', note: 'With an API file, API spec › Compare › Without login tests every endpoint that should need a login.' },
+    { name: 'OpenAPI / Swagger exposed', sev: 'low', match: ['openapi-exposed'], tool: 'apispec', note: 'API › Endpoints imports it from the traffic, ready to send. Compare with a file lists endpoints nobody called.' },
+    { name: 'Unsecured API endpoint / no auth', sev: 'high', tool: 'authmatrix', note: 'With an API file, API › Endpoints › Test… sends every endpoint again without the login.' },
     { name: 'Excessive data exposure', sev: 'medium', match: ['secrets-in-response', 'password-in-response', 'native-card-numbers', 'pack:API answers'] },
     { name: 'Lack of rate limiting', sev: 'low', tool: 'ratelimit' },
     { name: 'SOAP / XML endpoint issues', sev: 'medium', tool: 'soap' },

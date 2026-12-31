@@ -341,7 +341,7 @@ fn lock(mut r: Rules, user: &Rules, locked: &[String]) -> Rules {
 }
 
 /// Complete `{…}` objects at the top level of `s` (which may be cut off at the end).
-fn objects(s: &str) -> Vec<Value> {
+pub(crate) fn objects(s: &str) -> Vec<Value> {
     let (mut depth, mut start, mut in_str, mut esc) = (0usize, 0usize, false, false);
     let mut out = Vec::new();
     for (i, c) in s.char_indices() {

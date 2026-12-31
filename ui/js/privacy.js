@@ -175,7 +175,7 @@ function learn() {
 }
 
 /** Cells and pictures that are always a value, whatever it looks like. */
-const WHOLE = '.pv-v, .tj-value, :is(.insp-val, .insp-ta, .insp-decoded):not(.insp-row.attr *), .pi-sample, .claim-val, .act-val, .act-var-val, .av-vals, .iw-val, .va-label, .va-row-sub, .pc-name, .pc-client, .snap-img, .snap-frame, .sc-shot, .sc-zoom img, .cap-img';
+const WHOLE = '.pv-v, .tj-value, :is(.insp-val, .insp-ta, .insp-decoded):not(.insp-row.attr *), .pi-sample, .claim-val, .act-val, .act-var-val, .av-vals, .iw-val, .va-label, .va-row-sub, .pc-name, .pc-client, .ape-in .input, .ape-secret, .fnd-val, .tcs-chg, .fcm-v, .fcm-text, .fnd-img, .snap-img, .snap-frame, .sc-shot, .sc-zoom img, .cap-img';
 
 // ---------------------------------------------------------------- on and off
 

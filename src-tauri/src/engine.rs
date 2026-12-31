@@ -408,7 +408,7 @@ pub struct Engine {
     pub authmatrix: Arc<crate::authmatrix::Matrix>,
     pub coverage: crate::coverage::Coverage,
     /// which project the trash belongs to ("db:<name>" / "temp-<pid>-<ms>")
-    project_tag: RwLock<String>,
+    pub(crate) project_tag: RwLock<String>,
     /// the temporary project's crash-recovery journal (None: saved project / journal off)
     journal: Mutex<Option<PathBuf>>,
     /// another Belchy window was already running when this one started
@@ -643,6 +643,7 @@ impl Engine {
             "urlx" => self.urlx.stop(&j.id),
             "macro" => self.macros.stop(n),
             "jsfetch" | "jsprobe" => self.js_recon.stop(),
+            "cases" => crate::testcases::stop(n),
             _ => crate::runctl::cancel(n),
         }
         // last: this also releases a paused run, which must already see its stop
@@ -784,6 +785,99 @@ impl Engine {
         }
         let only_scope = self.settings.read().intercept_in_scope_only;
         !only_scope || self.in_scope(&t.host)
+    }
+
+    /// Does this request stop in Intercept? (intercept on, in scope, and the project's rules)
+    pub fn stops_request(self: &Arc<Self>, t: &Target, request: &[u8]) -> bool {
+        if !self.should_intercept(t) {
+            return false;
+        }
+        let rules = self.intercept.rules();
+        if rules.idle() {
+            return true;
+        }
+        let stop = rules.stop_request(&crate::stoprules::Msg::new(t, request, None, self.in_scope(&t.host)));
+        self.after_rules(&rules, stop, t, request, None);
+        stop
+    }
+
+    /// The same for a response; `held`: its request stopped here.
+    pub fn stops_response(self: &Arc<Self>, t: &Target, request: &[u8], response: &[u8], held: bool) -> bool {
+        if !self.should_intercept(t) {
+            return false;
+        }
+        let (rules, all) = (self.intercept.rules(), self.intercept.responses());
+        if rules.idle() {
+            return all;
+        }
+        let stop = rules.stop_response(&crate::stoprules::Msg::new(t, request, Some(response), self.in_scope(&t.host)), all, held);
+        self.after_rules(&rules, stop, t, request, Some(response));
+        stop
+    }
+
+    fn after_rules(self: &Arc<Self>, rules: &crate::stoprules::Compiled, stop: bool, t: &Target, request: &[u8], response: Option<&[u8]>) {
+        Intercept::tell_counts(&self.app, self);
+        // you browse on until it happens: say so when Belchy is in the background
+        if stop && rules.only() && !crate::floatbar::is_open(&self.app) {
+            let (method, path, _) = http::request_line_parts(request);
+            let what = match response {
+                Some(r) => format!("The {} answer to {method} {}{path}", http::status_of(r), t.host),
+                None => format!("{method} {}{path}", t.host),
+            };
+            crate::notify::push(&self.app, "intercept", "Intercept stopped what you were waiting for", format!("{what} is waiting for you."));
+        }
+    }
+
+    /// Held messages the current rules would let pass.
+    pub fn held_unmatched(&self) -> Vec<u64> {
+        let rules = self.intercept.rules();
+        if rules.idle() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (iid, entry, kind, t, raw) in self.intercept.held() {
+            let scoped = self.in_scope(&t.host);
+            let keep = if kind == crate::intercept::Kind::Request {
+                rules.wants(&crate::stoprules::Msg::new(&t, &raw, None, scoped))
+            } else {
+                let req = self.with_entry(entry, |e| e.request.clone()).unwrap_or_default();
+                rules.wants(&crate::stoprules::Msg::new(&t, &req, Some(&raw), scoped))
+            };
+            if !keep {
+                out.push(iid);
+            }
+        }
+        out
+    }
+
+    /// How often a rule would have matched the newest `limit` messages in History:
+    /// (matches, looked at, the newest matches).
+    pub fn try_stop_rule(&self, f: &crate::stoprules::Filter, limit: usize) -> (usize, usize, Vec<(u64, String)>) {
+        let scoped_only = self.settings.read().intercept_in_scope_only;
+        let ids: Vec<u64> = {
+            let h = self.history.read();
+            let scope = &self.settings.read().scope;
+            h.iter().rev().filter(|e| !scoped_only || crate::scope::in_scope(scope, &e.target.host)).take(limit).map(|e| e.id).collect()
+        };
+        let (mut n, mut seen, mut last) = (0, 0, Vec::new());
+        for id in ids {
+            let hit = self.with_entry(id, |e| {
+                let m = crate::stoprules::Msg::new(&e.target, &e.request, if f.response { e.response.as_deref() } else { None }, self.in_scope(&e.target.host));
+                f.is_match(&m).then(|| {
+                    let (method, path, _) = http::request_line_parts(&e.request);
+                    format!("{method} {path}")
+                })
+            });
+            let Some(hit) = hit else { continue };
+            seen += 1;
+            if let Some(label) = hit {
+                n += 1;
+                if last.len() < 3 {
+                    last.push((id, label));
+                }
+            }
+        }
+        (n, seen, last)
     }
 
     /// Requests addressed to Belchy itself (cert download page, or loops back to the listener).
@@ -1238,8 +1332,8 @@ impl Engine {
         let requests = self.history.read().len();
         let issues = self.checks.issue_count();
         // settings-like keys are not work (temporary projects use the global scope / rules)
-        const NOT_WORK: &[&str] = &["ai.usage", "ai.cache", "idor.cfg", "aiscan.config", "scope", "match_replace", "oob", "authz", "authmatrix"];
-        let mut parts: Vec<String> = self.kv.lock().keys().filter(|k| !NOT_WORK.contains(&k.as_str())).cloned().collect();
+        const NOT_WORK: &[&str] = &["ai.usage", "ai.cache", "idor.cfg", "aiscan.config", "scope", "match_replace", "oob", "authz", "authmatrix", crate::stoprules::KV];
+        let mut parts: Vec<String> = self.kv.lock().iter().filter(|(k, v)| !NOT_WORK.contains(&k.as_str()) && crate::proofs::is_work(k, v) && crate::testcases::is_work(k, v)).map(|(k, _)| k.clone()).collect();
         parts.sort();
         if requests == 0 && issues == 0 && parts.is_empty() {
             return None;
@@ -1373,6 +1467,9 @@ impl Engine {
             s.match_replace = rules;
         }
         // access-control + OOB config belong to the project (like scope / match_replace)
+        // what Intercept stops belongs to the project too: a new one starts with everything
+        let stop: crate::stoprules::Rules = kv.get(crate::stoprules::KV).and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        self.intercept.set_rules(&self.app, &stop, true);
         self.authz.set_config_json(kv.get("authz"));
         self.authz.clear();
         self.authmatrix.load(kv.get("authmatrix"), kv.get("authmatrix.allowed"));

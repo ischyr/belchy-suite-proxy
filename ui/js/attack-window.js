@@ -17,6 +17,8 @@ const id = window.__ATTACK_ID__;
 function send(kind, payload) {
   T.event.emit('ui:send', { kind, ...payload });
   if (kind === 'explain') return toast('The explanation opens in the main window', 'ok', 2600);
+  if (kind === 'finding') return toast('Name the finding in the main window', 'ok', 3000);
+  if (kind === 'compare') return toast('The comparison opens in the main window', 'ok', 2600);
   toast(`Sent to ${kind[0].toUpperCase() + kind.slice(1)} in the main window`, 'ok', 2200);
 }
 

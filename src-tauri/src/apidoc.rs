@@ -33,6 +33,10 @@ pub struct Param {
     pub required: bool,
     pub schema: Value,
     pub example: Option<Value>,
+    pub about: String,
+    /// a saved or recorded request had it, with the example as its value
+    #[serde(skip)]
+    pub sent: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -47,6 +51,7 @@ pub struct Body {
 pub struct Reply {
     /// content type → schema (Null when the document gives none)
     pub content: Vec<(String, Value)>,
+    pub about: String,
 }
 
 /// Where a login goes: ("header", "authorization"), ("cookie", "sid"), ("query", "api_key").
@@ -71,6 +76,9 @@ pub struct DocOp {
     pub login: Option<bool>,
     pub creds: Vec<Cred>,
     pub deprecated: bool,
+    /// its tag, or its folder in a collection
+    pub group: String,
+    pub about: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,8 +139,91 @@ pub fn store(eng: &Engine, name: &str, source: &str, text: String) -> Result<Doc
     let s = Stored { name: name.into(), source: source.into(), text };
     let d = parse(&s.text, &s.source)?;
     let i = info(&s, &d);
-    eng.kv_set(KV.into(), serde_json::to_string(&s).map_err(|e| e.to_string())?);
+    let raw = serde_json::to_string(&s).map_err(|e| e.to_string())?;
+    let mut l = files(eng);
+    // the file opened before there was a list
+    if l.is_empty() {
+        if let Some((s, d)) = current(eng) {
+            let f = Filed::of(&s, &info(&s, &d));
+            eng.kv_set(file_key(&f.id), eng.kv_get(KV).unwrap_or_default());
+            l.push(f);
+        }
+    }
+    let f = Filed::of(&s, &i);
+    eng.kv_set(file_key(&f.id), raw.clone());
+    l.retain(|x| x.id != f.id);
+    l.push(f);
+    eng.kv_set(KV_FILES.into(), serde_json::to_string(&l).map_err(|e| e.to_string())?);
+    eng.kv_set(KV.into(), raw);
     Ok(i)
+}
+
+const KV_FILES: &str = "apidoc.files";
+
+fn file_key(id: &str) -> String {
+    format!("apidoc.file.{id}")
+}
+
+/// One of the API files of a project; the one in use is the same text under `KV`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Filed {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub endpoints: usize,
+    pub current: bool,
+}
+
+impl Filed {
+    fn of(s: &Stored, i: &DocInfo) -> Filed {
+        use sha2::Digest;
+        let h = sha2::Sha256::digest(format!("{}\n{}\n{}", s.source, i.title, i.servers.join(" ")).as_bytes());
+        Filed { id: h.iter().take(6).map(|b| format!("{b:02x}")).collect(), name: s.name.clone(), title: if i.title.is_empty() { s.name.clone() } else { i.title.clone() }, endpoints: i.endpoints, current: false }
+    }
+}
+
+pub fn files(eng: &Engine) -> Vec<Filed> {
+    let now = eng.kv_get(KV).unwrap_or_default();
+    let mut l: Vec<Filed> = eng.kv_get(KV_FILES).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    for f in &mut l {
+        f.current = now.len() > 2 && eng.kv_get(&file_key(&f.id)).as_deref() == Some(now.as_str());
+    }
+    l
+}
+
+/// Where the login typed for the file in use is kept. Each file has its own, so the login of one API
+/// never goes to the server of another.
+pub fn login_key(eng: &Engine) -> String {
+    let id = files(eng).into_iter().find(|f| f.current).map(|f| f.id).unwrap_or_default();
+    format!("apidoc.login.{id}")
+}
+
+pub fn use_file(eng: &Engine, id: &str) -> Result<DocInfo, String> {
+    let raw = eng.kv_get(&file_key(id)).filter(|s| s.len() > 2).ok_or("This file is no longer in the project")?;
+    eng.kv_set(KV.into(), raw);
+    current(eng).map(|(s, d)| info(&s, &d)).ok_or_else(|| "This file can't be read any more".into())
+}
+
+/// Takes the file in use out of the project; the one opened before it is used again.
+pub fn remove(eng: &Engine) {
+    let mut l = files(eng);
+    if let Some(i) = l.iter().position(|f| f.current) {
+        eng.kv_set(file_key(&l[i].id), String::new());
+        l.remove(i);
+    }
+    eng.kv_set(KV_FILES.into(), serde_json::to_string(&l).unwrap_or_default());
+    let next = l.last().and_then(|f| eng.kv_get(&file_key(&f.id))).unwrap_or_default();
+    eng.kv_set(KV.into(), next);
+}
+
+/// The document as JSON, whatever it is written in.
+pub fn to_json(text: &str) -> Option<Value> {
+    let t = text.trim_start_matches('\u{feff}').trim();
+    if t.starts_with('<') {
+        return None;
+    }
+    if t.starts_with('{') || t.starts_with('[') { serde_json::from_str(t).ok() } else { serde_yaml::from_str(t).ok().map(yaml_to_json) }
 }
 
 /// The project's document, parsed once.
@@ -200,20 +291,29 @@ pub fn parse(text: &str, source: &str) -> Result<ApiDoc, String> {
         return swagger(root, source);
     }
     // the Postman API wraps the collection once more
+    if let Some(c) = crate::apiimport::insomnia(&root) {
+        return postman(c).map(|d| ApiDoc { format: "Insomnia export".into(), ..d });
+    }
+    if root.get("log").and_then(|l| l.get("entries")).is_some() {
+        let (c, others) = crate::apiimport::har(&root).ok_or("This recording (HAR) has no API calls in it, only pages, pictures and scripts")?;
+        let mut d = postman(c)?;
+        d.format = "HAR recording".into();
+        if !others.is_empty() {
+            d.warnings.push(format!("Only the calls to {} were taken. Also in the recording: {}", d.servers[0], others.iter().take(5).cloned().collect::<Vec<_>>().join(", ")));
+        }
+        return Ok(d);
+    }
+    if root.get("__schema").or_else(|| root.get("data").and_then(|d| d.get("__schema"))).is_some() {
+        return Err("This is a GraphQL schema. GraphQL has one address and no endpoint list: use GraphQL Raider on the Extensions page.".into());
+    }
     let coll = if root.get("collection").and_then(|c| c.get("item")).is_some() { root["collection"].clone() } else { root };
     if coll.get("item").is_some_and(Value::is_array) && coll.get("info").is_some() {
         return postman(coll);
     }
-    if coll.get("_type").and_then(Value::as_str) == Some("export") {
-        return Err("This is an Insomnia export. In Insomnia, open the API design and export it as OpenAPI, or export the requests as HAR and import that in History.".into());
-    }
-    if coll.get("log").and_then(|l| l.get("entries")).is_some() {
-        return Err("This is a HAR file with recorded traffic. Import it on the History page instead.".into());
-    }
     if coll.get("values").is_some_and(Value::is_array) && coll.get("name").is_some() {
         return Err("This is a Postman environment (variables only). Choose the collection file.".into());
     }
-    Err("Not an API file Belchy knows. It reads OpenAPI 3, Swagger 2 and Postman collections (JSON or YAML).".into())
+    Err("Not an API file Belchy knows. It reads OpenAPI 3, Swagger 2, Postman and Insomnia collections and HAR recordings (JSON or YAML).".into())
 }
 
 /// Follows `$ref` inside the document.
@@ -344,7 +444,7 @@ pub fn openapi_op(root: &Value, path: &str, method: &str, item: &Value, op: &Val
         .into_iter()
         .map(|p| {
             let schema = p.get("schema").cloned().or_else(|| p.get("content").and_then(Value::as_object).and_then(best_mime).and_then(|(_, c)| c.get("schema").cloned())).unwrap_or(Value::Null);
-            Param { name: str_of(p, "name"), loc: str_of(p, "in"), required: p.get("required").and_then(Value::as_bool).unwrap_or(false) || p.get("in").and_then(Value::as_str) == Some("path"), schema, example: example_of(p, root) }
+            Param { name: str_of(p, "name"), loc: str_of(p, "in"), required: p.get("required").and_then(Value::as_bool).unwrap_or(false) || p.get("in").and_then(Value::as_str) == Some("path"), schema, example: example_of(p, root), about: str_of(p, "description"), sent: false }
         })
         .filter(|p| !p.name.is_empty())
         .collect();
@@ -360,7 +460,7 @@ pub fn openapi_op(root: &Value, path: &str, method: &str, item: &Value, op: &Val
         .map(|(code, r)| {
             let r = deref(root, r);
             let content = r.get("content").and_then(Value::as_object).into_iter().flatten().map(|(m, c)| (m.to_ascii_lowercase(), c.get("schema").cloned().unwrap_or(Value::Null))).collect();
-            (code.to_ascii_uppercase().replace("DEFAULT", "default"), Reply { content })
+            (code.to_ascii_uppercase().replace("DEFAULT", "default"), Reply { content, about: str_of(r, "description") })
         })
         .collect();
     let m = method.to_ascii_uppercase();
@@ -368,7 +468,11 @@ pub fn openapi_op(root: &Value, path: &str, method: &str, item: &Value, op: &Val
     if summary.is_empty() {
         summary = str_of(op, "operationId");
     }
-    DocOp { key: format!("{m} {path}"), method: m, path: path.to_string(), summary, params, body, replies, login, creds: creds_of(root, schemes, &reqs), deprecated: op.get("deprecated").and_then(Value::as_bool).unwrap_or(false) }
+    DocOp { key: format!("{m} {path}"), method: m, path: path.to_string(), summary, params, body, replies, login, creds: creds_of(root, schemes, &reqs), deprecated: op.get("deprecated").and_then(Value::as_bool).unwrap_or(false), group: tag_of(op), about: str_of(op, "description") }
+}
+
+fn tag_of(op: &Value) -> String {
+    op.get("tags").and_then(Value::as_array).and_then(|t| t.first()).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
 fn openapi(root: Value, version: &str, source: &str) -> Result<ApiDoc, String> {
@@ -431,6 +535,8 @@ fn swagger(root: Value, source: &str) -> Result<ApiDoc, String> {
             if o.summary.is_empty() {
                 o.summary = str_of(op, "operationId");
             }
+            o.group = tag_of(op);
+            o.about = str_of(op, "description");
             let mut form = Map::new();
             let mut form_req = Vec::new();
             let mut file = false;
@@ -449,7 +555,7 @@ fn swagger(root: Value, source: &str) -> Result<ApiDoc, String> {
                         }
                         form.insert(name, p.clone());
                     }
-                    Some(loc) => o.params.push(Param { name, loc: loc.into(), required: required || loc == "path", schema: p.clone(), example: p.get("x-example").cloned() }),
+                    Some(loc) => o.params.push(Param { name, loc: loc.into(), required: required || loc == "path", schema: p.clone(), example: p.get("x-example").cloned(), about: str_of(p, "description"), sent: false }),
                     None => {}
                 }
             }
@@ -463,7 +569,7 @@ fn swagger(root: Value, source: &str) -> Result<ApiDoc, String> {
                     Some(s) => if produces.is_empty() { vec!["application/json".to_string()] } else { produces.clone() }.into_iter().map(|m| (m, s.clone())).collect(),
                     None => Vec::new(),
                 };
-                o.replies.insert(code.to_ascii_uppercase().replace("DEFAULT", "default"), Reply { content });
+                o.replies.insert(code.to_ascii_uppercase().replace("DEFAULT", "default"), Reply { content, about: str_of(r, "description") });
             }
             d.ops.push(o);
         }
@@ -524,15 +630,16 @@ fn postman(root: Value) -> Result<ApiDoc, String> {
         .filter(|(_, v)| !v.is_empty())
         .collect();
     let mut unknown_host: BTreeSet<String> = BTreeSet::new();
-    fn walk(items: &[Value], auth: &(Option<bool>, Vec<Cred>), f: &mut dyn FnMut(&Value, &(Option<bool>, Vec<Cred>)), depth: usize) {
+    #[allow(clippy::type_complexity)]
+    fn walk(items: &[Value], auth: &(Option<bool>, Vec<Cred>), folder: &str, f: &mut dyn FnMut(&Value, &(Option<bool>, Vec<Cred>), &str), depth: usize) {
         for it in items {
             let a = pm_auth(it.get("auth"), auth);
             if let Some(sub) = it.get("item").and_then(Value::as_array) {
                 if depth < 20 {
-                    walk(sub, &a, f, depth + 1);
+                    walk(sub, &a, it.get("name").and_then(Value::as_str).unwrap_or(folder), f, depth + 1);
                 }
             } else if it.get("request").is_some() {
-                f(it, &a);
+                f(it, &a, folder);
             }
         }
     }
@@ -543,7 +650,8 @@ fn postman(root: Value) -> Result<ApiDoc, String> {
     walk(
         &items,
         &top,
-        &mut |it, auth| {
+        "",
+        &mut |it, auth, folder| {
             let r = &it["request"];
             let (login, creds) = pm_auth(r.get("auth"), auth);
             let method = r.get("method").and_then(Value::as_str).unwrap_or("GET").to_ascii_uppercase();
@@ -574,17 +682,17 @@ fn postman(root: Value) -> Result<ApiDoc, String> {
                 })
                 .collect();
             let (path, found) = crate::apispec::template(&named.join("/"));
-            let mut o = DocOp { method: method.clone(), summary: str_of(it, "name"), login, creds, ..Default::default() };
+            let mut o = DocOp { method: method.clone(), summary: str_of(it, "name"), login, creds, group: folder.into(), about: r.get("description").and_then(|d| d.as_str().or_else(|| d.get("content").and_then(Value::as_str))).unwrap_or("").into(), ..Default::default() };
             let given: HashMap<String, String> = url.get("variable").and_then(Value::as_array).into_iter().flatten().map(|v| (str_of(v, "key"), pm_fill(&str_of(v, "value"), &vars))).collect();
             for seg in path.split('/') {
                 if let Some(n) = seg.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                     let ex = found.iter().find(|(f, _, _)| f == n).map(|f| f.2.clone()).or_else(|| given.get(n).cloned()).or_else(|| vars.get(n).cloned()).filter(|v| !v.is_empty() && !v.contains("{{"));
-                    o.params.push(Param { name: n.into(), loc: "path".into(), required: true, schema: json!({ "type": "string" }), example: ex.map(Value::String) });
+                    o.params.push(Param { name: n.into(), loc: "path".into(), required: true, schema: json!({ "type": "string" }), example: ex.map(Value::String), ..Default::default() });
                 }
             }
             for p in q.split('&').filter(|p| !p.is_empty()) {
                 let (k, v) = p.split_once('=').unwrap_or((p, ""));
-                o.params.push(Param { name: crate::params::pct_decode(k), loc: "query".into(), required: false, schema: json!({ "type": "string" }), example: Some(json!(crate::params::pct_decode(v))).filter(|v| v != "" && !v.as_str().unwrap_or("").contains("{{")) });
+                o.params.push(Param { name: crate::params::pct_decode(k), loc: "query".into(), required: false, schema: json!({ "type": "string" }), sent: !v.is_empty() && !v.contains("{{"), example: Some(json!(crate::params::pct_decode(v))).filter(|v| v != "" && !v.as_str().unwrap_or("").contains("{{")), ..Default::default() });
             }
             // a parameter that is switched off in the collection is still documented
             for p in url.get("query").and_then(Value::as_array).into_iter().flatten() {
@@ -594,13 +702,14 @@ fn postman(root: Value) -> Result<ApiDoc, String> {
                 }
             }
             let headers: Vec<(String, String)> = r.get("header").and_then(Value::as_array).into_iter().flatten().filter(|h| h.get("disabled") != Some(&json!(true))).map(|h| (str_of(h, "key"), pm_fill(&str_of(h, "value"), &vars))).collect();
-            for (k, _) in &headers {
+            for (k, v) in &headers {
                 let l = k.to_ascii_lowercase();
                 if l == "authorization" || l == "x-api-key" {
                     o.login = Some(true);
                     o.creds.push(Cred { loc: "header".into(), name: l });
-                } else if l != "content-type" && l != "accept" {
-                    o.params.push(Param { name: k.clone(), loc: "header".into(), schema: json!({ "type": "string" }), ..Default::default() });
+                } else if !matches!(l.as_str(), "content-type" | "accept" | "host" | "content-length" | "connection" | "accept-encoding" | "cookie" | "") {
+                    let known = !v.trim().is_empty() && !v.contains("{{") && !v.contains(['\r', '\n']);
+                    o.params.push(Param { name: k.clone(), loc: "header".into(), schema: json!({ "type": "string" }), sent: known, example: known.then(|| json!(v)), ..Default::default() });
                 }
             }
             let b = &r["body"];
@@ -1531,6 +1640,11 @@ pub fn guess(name: &str, ty: &str, format: &str, n: u64) -> Value {
 
 /// A value that fits the schema: the document's own example first.
 pub fn sample(root: &Value, schema: &Value, name: &str, n: u64, depth: usize) -> Value {
+    sample_of(root, schema, name, n, depth, false)
+}
+
+/// `all`: optional fields too.
+pub fn sample_of(root: &Value, schema: &Value, name: &str, n: u64, depth: usize, all: bool) -> Value {
     let s = deref(root, schema);
     if let Some(v) = example_of(s, root).or_else(|| s.get("x-example").cloned()).or_else(|| s.get("default").cloned()).filter(|v| !v.is_null()) {
         return v;
@@ -1548,15 +1662,15 @@ pub fn sample(root: &Value, schema: &Value, name: &str, n: u64, depth: usize) ->
                 let p = joined(l);
                 let d = deref(root, &p);
                 // only what is needed; everything, when the document doesn't say what is
-                if !(f.required.contains(k) || f.required.is_empty() && depth < 3) || d.get("readOnly") == Some(&json!(true)) || d.get("deprecated") == Some(&json!(true)) || depth > 5 {
+                if !(f.required.contains(k) || (all || f.required.is_empty()) && depth < 3) || d.get("readOnly") == Some(&json!(true)) || d.get("deprecated") == Some(&json!(true)) || depth > 5 {
                     continue;
                 }
-                o.insert(k.clone(), sample(root, &p, k, n, depth + 1));
+                o.insert(k.clone(), sample_of(root, &p, k, n, depth + 1, all));
             }
             Value::Object(o)
         }
         "array" => match (&f.items, depth > 5) {
-            (Some(i), false) => json!([sample(root, i, name.trim_end_matches('s'), n, depth + 1)]),
+            (Some(i), false) => json!([sample_of(root, i, name.trim_end_matches('s'), n, depth + 1, all)]),
             _ => json!([]),
         },
         t => {
@@ -1646,8 +1760,8 @@ pub fn build_request(root: &Value, op: &DocOp, base: &Base, values: &HashMap<Str
         let v = || known.clone().unwrap_or_else(|| text_of(&p.example.clone().filter(|v| !v.is_null()).unwrap_or_else(|| sample(root, &p.schema, &p.name, n, 0))));
         match p.loc.as_str() {
             "path" => path = path.replace(&format!("{{{}}}", p.name), &crate::tools::url_encode(&v(), false)),
-            "query" if p.required || known.is_some() => query.push(format!("{}={}", crate::tools::url_encode(&p.name, false), crate::tools::url_encode(&v(), false))),
-            "header" if p.required && !matches!(p.name.to_ascii_lowercase().as_str(), "authorization" | "accept" | "content-type" | "cookie") => headers.push(format!("{}: {}", p.name, v())),
+            "query" if p.required || p.sent || known.is_some() => query.push(format!("{}={}", crate::tools::url_encode(&p.name, false), crate::tools::url_encode(&v(), false))),
+            "header" if (p.required || p.sent) && !matches!(p.name.to_ascii_lowercase().as_str(), "authorization" | "accept" | "content-type" | "cookie") => headers.push(format!("{}: {}", p.name, v())),
             _ => {}
         }
     }
@@ -1678,7 +1792,7 @@ pub fn build_request(root: &Value, op: &DocOp, base: &Base, values: &HashMap<Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const YAML: &str = r##"
@@ -1708,7 +1822,7 @@ components:
     New: { type: object, required: [sku, qty], properties: { sku: { type: string, minLength: 12 }, qty: { type: integer, minimum: 3 }, gift: { type: boolean } } }
 "##;
 
-    fn row(id: u64, method: &str, url: &str, status: u16, mime: &str) -> Summary {
+    pub(crate) fn row(id: u64, method: &str, url: &str, status: u16, mime: &str) -> Summary {
         let (t, p) = http::parse_absolute(url).unwrap();
         let (path, query) = p.split_once('?').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((p, String::new()));
         let raw = format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -1863,7 +1977,7 @@ components:
 
     #[test]
     fn says_what_the_file_is() {
-        for (t, want) in [("<html>", "HTML"), ("{\"log\":{\"entries\":[]}}", "HAR"), ("{\"_type\":\"export\"}", "Insomnia"), ("{\"name\":\"e\",\"values\":[]}", "environment"), ("{\"a\":", "not valid JSON"), ("{\"a\":1}", "Not an API file"), ("", "empty"), ("{\"openapi\":\"3.0.0\",\"paths\":{}}", "no endpoints")] {
+        for (t, want) in [("<html>", "HTML"), ("{\"log\":{\"entries\":[]}}", "HAR"), ("{\"data\":{\"__schema\":{}}}", "GraphQL"), ("{\"name\":\"e\",\"values\":[]}", "environment"), ("{\"a\":", "not valid JSON"), ("{\"a\":1}", "Not an API file"), ("", "empty"), ("{\"openapi\":\"3.0.0\",\"paths\":{}}", "no endpoints")] {
             let e = parse(t, "").unwrap_err();
             assert!(e.contains(want), "{t} → {e}");
         }

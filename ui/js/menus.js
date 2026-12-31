@@ -20,8 +20,12 @@ import { vaultInsertItem, sessionFromHistoryItem } from './vault.js';
 import { changeMethod, changeBodyEncoding, requestUrl, requestFromUrl, extractLinks } from './reqtools.js';
 import { openCsrfPoc } from './csrfpoc.js';
 import { openClickjackPoc } from './clickjack.js';
+import { stopItems } from './stoprules.js';
 import { openRedirectTester } from './openredirect.js';
 import { openSnapshotDialog } from './snapshot.js';
+import { findingItem, exchange, inOrder, MAX_AT_ONCE } from './findingsave.js';
+import { casesItem } from './casemaker.js';
+import { compareMenu } from './comparewith.js';
 import { isPinned, togglePin } from './pins.js';
 import { blockOf, paneBlock } from './explainblock.js';
 import { explainBlock } from './explain.js';
@@ -54,6 +58,7 @@ export function entryItems(id) {
     { label: 'Ask Assistant', action: () => sendToAssistant(id) },
     { label: 'Autopilot a parameter…', disabled: !featureOn('assistant'), hint: featureOn('assistant') ? '' : 'Pro', action: () => autopilotEntry(id) },
     { label: 'AI scan this request', disabled: !featureOn('assistant'), hint: featureOn('assistant') ? '' : 'Pro', action: () => aiscanEntry(id) },
+    casesItem([id]),
     { sep: true },
     { label: 'Send to Intruder', hint: 'Ctrl+I', action: () => sendToIntruder(id) },
     { label: 'Send to Repeater', hint: 'Ctrl+R', action: () => sendToRepeater(id) },
@@ -62,9 +67,11 @@ export function entryItems(id) {
     { label: 'Send to Fuzzer', action: () => sendToFuzzer(id) },
     { label: 'Send to Macros', action: () => sendToMacros(id) },
     { label: 'Send to Organizer', action: () => sendToOrganizer(id) },
+    findingItem(() => [{ entry: id }], { hint: 'Ctrl+Shift+S' }),
     { label: 'Send to Access Control', action: () => sendToAccessControl(id) },
     { label: 'Run Auth matrix on this request', disabled: !featureOn('auth_matrix'), hint: featureOn('auth_matrix') ? '' : 'Pro', action: () => runAuthMatrix([id]) },
     sessionFromHistoryItem(id),
+    row && { label: 'Intercept', submenu: stopItems(row) },
     { label: 'Run active checks', action: () => runActiveChecksOnEntry(id) },
     { label: '403 / 401 bypass', action: () => sendToBypasser(id) },
     { label: 'Test for request smuggling', action: () => sendToSmuggle(id) },
@@ -83,6 +90,7 @@ export function entryItems(id) {
       { label: 'Learn what this endpoint needs', action: () => sendToApiLearn(id) },
       { label: 'Repeater, with IDs that exist now', action: () => fillEntryIds(id, false) },
       { label: 'Repeater, with IDs of new objects…', action: () => fillEntryIds(id, true) },
+      { label: 'Import as API file', disabled: !(row && row.status === 200 && !/^(js|css|html|png|svg|ico|map)$/.test(row.ext || '')), action: () => emit('api:import', { id }) },
     ] },
     { label: 'Send to Upload tester', action: () => sendToUpload(id) },
     { label: 'Run Nuclei templates on this host', action: async () => { const e = await getEntry(id); if (e) sendTargetsToNuclei([originOf(e.target)]); } },
@@ -145,13 +153,14 @@ export function entriesItems(ids) {
     { label: 'Send to Repeater', hint: n > MANY_TABS ? `up to ${MANY_TABS}` : 'Ctrl+R', disabled: n > MANY_TABS, action: () => sendManyToRepeater(ids) },
     { label: 'Send to Macros', ...tooMany(MANY_TABS), action: async () => { for (const id of ids) await sendToMacros(id); } },
     { label: 'Send to Organizer', ...tooMany(SAVE_MAX), action: async () => { for (const id of ids) await sendToOrganizer(id); } },
-    n === 2 && { label: 'Compare the two requests', action: async () => { await sendToComparer(ids[0], 'request'); await sendToComparer(ids[1], 'request'); } },
-    n === 2 && { label: 'Compare the two responses', disabled: rows.some((r) => r.length == null), action: async () => { await sendToComparer(ids[0], 'response'); await sendToComparer(ids[1], 'response'); } },
+    findingItem(() => inOrder(ids), { label: 'Save as one finding…', hint: 'Ctrl+Shift+S', ...tooMany(MAX_AT_ONCE) }),
+    ...compareMenu(ids, rows),
     { sep: true },
     { label: 'Run active checks', ...tooMany(SAVE_MAX), action: async () => runActiveChecks(await entries((e) => ({ target: e.target, request: e.request.raw }))) },
     { label: 'Run Auth matrix on these requests', disabled: !featureOn('auth_matrix'), hint: featureOn('auth_matrix') ? '' : 'Pro', action: () => runAuthMatrix(ids) },
     { label: 'Discover hidden parameters on these requests', action: () => discoverOnMany(ids) },
     { label: 'AI scan these requests', disabled: !ai || n > MANY_TABS, hint: !ai ? 'Pro' : n > MANY_TABS ? `up to ${MANY_TABS}` : '', action: () => aiscanEntry(ids) },
+    casesItem(ids, 'Write test cases for these requests…'),
     { sep: true },
     { label: 'Highlight', submenu: highlightItems(allOf((r) => r.highlight), (name) => annotateMany(ids, 'highlight', name)) },
     { label: 'Comment…', action: () => editComments(ids) },
@@ -328,6 +337,7 @@ export function requestEditorItems(opts, { palette = false } = {}) {
     { label: 'Send to Fuzzer', action: () => sendRequestToFuzzer(opts.getTarget(), text()) },
     { label: 'Send to Macros', action: () => sendRequestToMacros(opts.getTarget(), text(), opts.name ? opts.name() : undefined) },
     { label: 'Send to Organizer', action: () => sendRequestToOrganizer(opts.getTarget(), text(), opts.name ? opts.name() : undefined, opts.response && opts.response() ? opts.response().raw : null) },
+    findingItem(() => (opts.finding ? opts.finding() : [exchange(opts.getTarget(), text(), opts.response?.())]), opts.finding ? { hint: 'Ctrl+Shift+S' } : {}),
     { label: 'Send to Access Control', action: () => sendRequestToAccessControl(opts.getTarget(), text(), opts.response && opts.response() ? opts.response().raw : null) },
     { label: '403 / 401 bypass', action: () => sendRequestToBypasser(opts.getTarget(), text()) },
     { label: 'Minimize request', action: () => sendRequestToMinimizer(opts.getTarget(), text()) },
@@ -454,6 +464,16 @@ function editJwt(editor) {
  *       entryId() (optional, enables Show response in browser), label,
  *       request() (optional: the request a response answers, when the pane doesn't know it)
  */
+/** What a message viewer shows, as the proof of a finding. Text selected in the response is what proves it. */
+function viewerSource(opts, target, id, sel) {
+  const marker = opts.kind === 'response' ? sel.trim() : '';
+  if (opts.finding) return opts.finding(marker);
+  if (id != null) return [{ entry: id, marker }];
+  const v = opts.pane.current();
+  const other = opts.pair?.().current(); // the pane beside it
+  return [opts.kind === 'response' ? exchange(target, other || opts.request(), v, marker) : exchange(target, v, other || opts.response?.())];
+}
+
 export function viewerMenu(ev, opts) {
   const { pane } = opts;
   const v = pane.current();
@@ -472,6 +492,7 @@ export function viewerMenu(ev, opts) {
     isReq && target && { label: 'Send to Fuzzer', action: () => sendRequestToFuzzer(target, raw) },
     isReq && target && { label: 'Send to Macros', action: () => sendRequestToMacros(target, raw) },
     isReq && target && { label: 'Send to Organizer', action: () => sendRequestToOrganizer(target, raw) },
+    (opts.finding || id != null || (target && (isReq || opts.request || opts.pair?.().current()))) && findingItem(() => viewerSource(opts, target, id, sel)),
     isReq && target && { label: 'Send to Access Control', action: () => sendRequestToAccessControl(target, raw, opts.response && opts.response() ? opts.response().raw : null) },
     isReq && target && { label: '403 / 401 bypass', action: () => sendRequestToBypasser(target, raw) },
     isReq && target && { label: 'Minimize request', action: () => sendRequestToMinimizer(target, raw) },

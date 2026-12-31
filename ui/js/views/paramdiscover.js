@@ -568,8 +568,8 @@ export function createDiscover({ changed }) {
       h('button', { class: 'btn ghost sm', onclick: clearAll }, 'Clear')),
     table.el, reqTable.el);
 
-  detailReq = createMessagePane({ title: 'Request', empty: 'Select a finding or a request', storeKey: 'pm-dreq', menu: (e) => viewerMenu(e, { pane: detailReq, kind: 'request', target: () => (shown && shown.target) || target }) });
-  detailResp = createMessagePane({ title: 'Response', empty: 'Select a finding or a request', storeKey: 'pm-dresp', renderable: true, menu: (e) => viewerMenu(e, { pane: detailResp, kind: 'response', target: () => target }) });
+  detailReq = createMessagePane({ title: 'Request', empty: 'Select a finding or a request', storeKey: 'pm-dreq', menu: (e) => viewerMenu(e, { pane: detailReq, kind: 'request', pair: () => detailResp, target: () => (shown && shown.target) || target }) });
+  detailResp = createMessagePane({ title: 'Response', empty: 'Select a finding or a request', storeKey: 'pm-dresp', renderable: true, menu: (e) => viewerMenu(e, { pane: detailResp, kind: 'response', pair: () => detailReq, target: () => target }) });
   table.link(detailReq, detailResp);
   sideSeg = h('div', { class: 'seg pm-side', title: 'The response with the parameter, or the baseline without it', hidden: true },
     h('button', { 'data-m': 'response', class: 'on', onclick: () => showSide('response') }, 'With'),

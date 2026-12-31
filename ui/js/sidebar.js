@@ -14,10 +14,10 @@ const KEY = 'side';
 const GROUPS = [['top', ''], ['capture', 'Capture'], ['attack', 'Attack'], ['scan', 'Scan'], ['tools', 'Tools']];
 const BUILTIN = [
   { id: 'all', name: 'Everything' },
-  { id: 'web', name: 'Web app', pages: 'dashboard history sitemap untouched params tokenjar intercept repeater upload intruder fuzzer bypasser checks authz idor cors headers cache cves checklist decoder jsrecon' },
-  { id: 'api', name: 'API test', pages: 'dashboard history sitemap params intercept repeater soap intruder fuzzer macros jwt oauth checks authz authmatrix idor ratelimit nuclei decoder apispec' },
-  { id: 'recon', name: 'Recon', pages: 'dashboard history sitemap untouched files graph params scanning checks headers cves nuclei jsrecon apispec wordlists organizer coverage' },
-  { id: 'access', name: 'Access control', pages: 'dashboard history params tokenjar intercept repeater macros accounts jwt oauth authz authmatrix idor coverage checklist decoder comparer organizer' },
+  { id: 'web', name: 'Web app', pages: 'dashboard history sitemap untouched params tokenjar intercept repeater upload intruder fuzzer bypasser checks testcases authz idor cors headers cache cves checklist findings decoder jsrecon' },
+  { id: 'api', name: 'API test', pages: 'dashboard history sitemap params intercept repeater soap intruder fuzzer macros jwt oauth checks authz authmatrix idor ratelimit nuclei findings decoder apispec' },
+  { id: 'recon', name: 'Recon', pages: 'dashboard history sitemap untouched files graph params scanning checks headers cves nuclei jsrecon apispec wordlists organizer coverage findings' },
+  { id: 'access', name: 'Access control', pages: 'dashboard history params tokenjar intercept repeater macros accounts jwt oauth testcases authz authmatrix idor coverage checklist decoder comparer organizer findings' },
 ].map((s) => ({ ...s, pages: s.pages && new Set(s.pages.split(' ')) }));
 
 let side = { set: 'all', stars: [], large: false, sets: {} };

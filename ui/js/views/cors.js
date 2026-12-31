@@ -252,9 +252,9 @@ export function init(root) {
   });
   // what was actually sent for the selected probe (Origin set, preflight method/headers), above its response
   sentPane = createMessagePane({ title: 'Request sent', empty: PICK, storeKey: 'cors-sent',
-    menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', target: () => target }) });
+    menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', pair: () => respPane, target: () => target }) });
   respPane = createMessagePane({ title: 'Response', empty: PICK, storeKey: 'cors-resp', renderable: true,
-    menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => target }) });
+    menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => sentPane, target: () => target }) });
 
   render();
 

@@ -1,6 +1,7 @@
 import { h, throttle, store, save, statusClass, hostLabel, esc, fmtBytes, split, confirmDialog, toEditorText, modal, toast, contextMenu, formDialog } from '../util.js';
 import * as es from '../emptystate.js';
-import { compile, suggest, KEYS } from '../hfilter.js';
+import { compile, KEYS } from '../hfilter.js';
+import { attachSuggest } from '../filterassist.js';
 import { openTrash } from '../trash.js';
 import { createInspector, inspectorToggle, withInspector } from '../inspector.js';
 import { iconEl, icon } from '../icons.js';
@@ -59,10 +60,12 @@ function importDialog() {
 import { state, on, emit, rowById } from '../store.js';
 import { inScope } from '../scopematch.js';
 import { entryShortcuts, getEntry, annotateMany, deleteEntries, sendManyToRepeater, togglePins } from '../actions.js';
+import { compareMenu } from '../comparewith.js';
 import { entryMenu, rowsMenu, entriesItems, editComments, highlightItems, viewerMenu } from '../menus.js';
 import { pinnedIds, isPinned, togglePin, setPinned, movePin, clearPins, restorePins } from '../pins.js';
 import { pget, pset } from '../pstore.js';
 import { noteView, registerKind, registerSource, reqBadge } from '../recent.js';
+import { exchange } from '../findingsave.js';
 
 const STATIC_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'ico', 'webp', 'avif', 'bmp', 'css', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'mp4', 'webm', 'mp3', 'map']);
 
@@ -136,7 +139,7 @@ export function entryPanes(prefix) {
     empty: 'Select a request',
     waiting: 'No request yet',
     storeKey: prefix + '-req',
-    menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target }),
+    menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target, finding: () => [entry ? { entry: entry.summary.id } : exchange(target(), reqPane.current())] }),
   });
   const respPane = createMessagePane({
     title: 'Response',
@@ -258,72 +261,9 @@ export function init(root) {
     saveFilter({ q });
     if (!quiet) refresh();
   };
-  search.addEventListener('input', () => { setQuery(search.value); showSuggest(); });
+  search.addEventListener('input', () => { setQuery(search.value); ac.show(); });
 
-  let facts = null;
-  let factsAt = -1;
-  const getFacts = () => {
-    if (facts && factsAt === state.rows.length) return facts;
-    const tally = (fn) => { const m = new Map(); for (const r of state.rows) for (const v of [].concat(fn(r) || [])) if (v) m.set(v, (m.get(v) || 0) + 1); return [...m.entries()].sort((a, b) => b[1] - a[1]).map((x) => x[0]); };
-    facts = {
-      hosts: tally((r) => r.host).slice(0, 40),
-      methods: tally((r) => r.method),
-      statuses: tally((r) => (r.status ? String(r.status) : null)).slice(0, 12),
-      params: tally((r) => [...(r.query ? r.query.split('&').map((p) => p.split('=')[0]) : []), ...(r.body_params || [])]).slice(0, 80),
-      mimes: tally((r) => r.mime).slice(0, 20),
-      exts: tally((r) => r.ext).slice(0, 20),
-      colors: tally((r) => r.highlight),
-    };
-    factsAt = state.rows.length;
-    return facts;
-  };
-  const ac = h('div', { class: 'hf-ac', hidden: true });
-  let sugg = [];
-  let sel = -1;
-  const closeSuggest = () => { ac.hidden = true; sugg = []; sel = -1; };
-  const accept = (sg) => {
-    const q = search.value;
-    let after = q.slice(sg.end);
-    let ins = sg.insert;
-    if (ins.endsWith(' ') && /^\s/.test(after)) ins = ins.slice(0, -1);
-    const v = q.slice(0, sg.start) + ins + after;
-    search.value = v;
-    const caret = sg.start + ins.length;
-    search.setSelectionRange(caret, caret);
-    setQuery(v);
-    if (sg.keepOpen) showSuggest(); else closeSuggest();
-  };
-  function showSuggest() {
-    sugg = suggest(search.value, search.selectionStart ?? search.value.length, getFacts());
-    sel = -1;
-    if (!sugg.length || document.activeElement !== search) return closeSuggest();
-    ac.replaceChildren(...sugg.map((sg, i) => {
-      const it = h('div', { class: 'hf-ac-item', 'data-i': i }, h('span', { class: 'hf-ac-l mono' }, sg.label), sg.hint ? h('span', { class: 'hf-ac-h' }, sg.hint) : null);
-      it.addEventListener('mousedown', (e) => { e.preventDefault(); accept(sg); });
-      return it;
-    }));
-    ac.hidden = false;
-  }
-  const markSel = () => ac.querySelectorAll('.hf-ac-item').forEach((x, i) => x.classList.toggle('on', i === sel));
-  search.addEventListener('keydown', (e) => {
-    if (ac.hidden) {
-      if (e.key === 'Escape' && search.value) { e.stopPropagation(); setQuery(''); }
-      return;
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + sugg.length) % sugg.length;
-      markSel();
-    } else if (e.key === 'Tab' || (e.key === 'Enter' && sel >= 0)) {
-      e.preventDefault();
-      accept(sugg[Math.max(0, sel)]);
-    } else if (e.key === 'Escape') {
-      e.stopPropagation();
-      closeSuggest();
-    }
-  });
-  search.addEventListener('click', showSuggest);
-  search.addEventListener('blur', () => setTimeout(closeSuggest, 120));
+  const ac = attachSuggest(search, { onValue: setQuery, onKey: (e) => { if (e.key === 'Escape' && search.value) { e.stopPropagation(); setQuery(''); } } });
 
   const helpBtn = h('button', { class: 'hf-help-btn', title: 'Filter syntax', onclick: () => openSyntax(helpBtn) }, '?');
   const openSyntax = (anchor) => {
@@ -344,7 +284,7 @@ export function init(root) {
     box.style.top = r.bottom + 6 + 'px';
     document.body.append(wrap);
   };
-  const searchWrap = h('div', { class: 'hf-wrap' }, search, helpBtn, ac);
+  const searchWrap = h('div', { class: 'hf-wrap' }, search, helpBtn, ac.el);
 
   // ---- saved views: named filters (query + status chips + scope + static), shared by all projects
   views = store('h.views', null) || DEFAULT_VIEWS.map((v) => ({ ...v }));
@@ -450,6 +390,7 @@ export function init(root) {
   const selBar = h('div', { class: 'hv-sel', hidden: true, role: 'toolbar', 'aria-label': 'Selected requests' },
     h('span', { class: 'hv-sel-n' }, selCount, ' selected'),
     selBtn('Repeater', 'repeater', 'One Repeater tab for each (Ctrl+R)', (ids) => sendManyToRepeater(ids)),
+    selBtn('Compare', 'comparer', 'See only the fields that differ, one column per answer', (ids, el) => menuAt(el, compareMenu(ids, ids.map(rowById).filter(Boolean)))),
     selBtn('Highlight', 'edit', 'Give them all a colour', (ids, el) => menuAt(el, highlightItems(null, (name) => annotateMany(ids, 'highlight', name)))),
     selBtn('Comment…', 'file', 'One comment for all of them', (ids) => editComments(ids)),
     selBtn('Pin', 'star', 'Pin them to the top of History, or unpin them (Ctrl+B)', (ids) => togglePins(ids)),

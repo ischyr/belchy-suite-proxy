@@ -1,4 +1,5 @@
-// API spec. Compare (apicompare.js), Crawl (apicrawl.js), Missing squares (apigrid.js), Right order
+// API. Endpoints (apiendpoints.js: import an API file, try and test what is in it), Compare
+// (apicompare.js), Crawl (apicrawl.js), Missing squares (apigrid.js), Right order
 // (apiorder.js), Learn an endpoint (apilearn.js) and
 // From traffic, below: an OpenAPI 3 document built from what you browsed — templated paths, parameters with
 // inferred types, JSON schemas, auth schemes and (masked) examples. Export it for the report, or
@@ -11,7 +12,8 @@ import { invoke } from '../api.js';
 import { state } from '../store.js';
 import { sendToRepeater, sendToFuzzer, sendToApiLearn, runAuthMatrix, saveText } from '../actions.js';
 import { on, emit } from '../store.js';
-import { sourceBar, loadDoc } from '../apictx.js';
+import { ctx, onCtx, sourceBar, loadDoc, openSeen } from '../apictx.js';
+import { createEndpointsView } from '../apiendpoints.js';
 import { createCompareView } from '../apicompare.js';
 import { createOrderView } from '../apiorder.js';
 import { createLearnView } from '../apilearn.js';
@@ -202,23 +204,28 @@ export function init(root) {
   const go = {
     learn: (target, text) => { setMode('learn'); learn.load(target, text); },
     order: (keys) => { setMode('order'); order.choose(keys); },
+    view: (v) => emit('navigate', v),
+    source: () => bar.refresh(),
   };
+  const endpoints = createEndpointsView(go);
   const compare = createCompareView(go);
   const order = createOrderView(go);
   const crawl = createCrawlView();
   const squares = createGridView();
   const bar = sourceBar();
-  const MODES = [['spec', 'file', 'From traffic', spec], ['compare', 'comparer', 'Compare with a file', compare.el, compare], ['crawl', 'radar', 'Crawl', crawl.el, crawl], ['squares', 'matrix', 'Missing squares', squares.el, squares], ['order', 'list', 'Right order', order.el, order], ['learn', 'spark', 'Learn an endpoint', learn.el, learn]];
+  const MODES = [['endpoints', 'list', 'Endpoints', endpoints.el, endpoints], ['spec', 'file', 'From traffic', spec], ['compare', 'comparer', 'Compare with a file', compare.el, compare], ['crawl', 'radar', 'Crawl', crawl.el, crawl], ['squares', 'matrix', 'Missing squares', squares.el, squares], ['order', 'swap', 'Right order', order.el, order], ['learn', 'spark', 'Learn an endpoint', learn.el, learn]];
   const subs = MODES.map(([m, , , el]) => h('div', { class: 'subview', 'data-m': m }, el));
   const seg = h('div', { class: 'seg seg-lg' }, MODES.map(([m, ic, label]) => h('button', { 'data-m': m, onclick: () => setMode(m) }, iconEl(ic), label)));
-  let mode = 'spec';
+  let mode = 'endpoints';
   setMode = (m) => {
     mode = m;
     seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
     subs.forEach((s) => s.classList.toggle('active', s.dataset.m === m));
-    bar.el.hidden = m === 'spec' || m === 'learn';
+    showBar();
     showing();
   };
+  const showBar = () => { bar.el.hidden = mode === 'spec' || mode === 'learn' || (mode === 'endpoints' && !ctx.doc); };
+  onCtx(showBar);
   showing = () => {
     if (!bar.el.hidden) bar.refresh();
     MODES.find((x) => x[0] === mode)[4]?.show();
@@ -226,13 +233,15 @@ export function init(root) {
   root.append(h('div', { class: 'toolbar' }, seg), bar.el, h('div', { class: 'subviews' }, ...subs));
   seg.firstChild.classList.add('on');
   subs[0].classList.add('active');
-  bar.el.hidden = true;
+  showBar();
   on('send:api-learn', ({ target, text }) => { emit('navigate', 'apispec'); go.learn(target, text); });
   on('api:mode', (m) => { emit('navigate', 'apispec'); setMode(m); });
+  on('api:import', ({ id }) => { emit('navigate', 'apispec'); setMode('endpoints'); openSeen(id); });
 }
 
 export function paletteActions() {
   return [
+    { label: 'API: endpoints', keywords: 'openapi swagger postman insomnia har import file try send test', action: () => setMode('endpoints') },
     { label: 'API: from traffic', keywords: 'openapi swagger generate spec', action: () => setMode('spec') },
     { label: 'API: compare with a file', keywords: 'openapi swagger postman undocumented never called', action: () => setMode('compare') },
     { label: 'API: crawl', keywords: 'crawler spider follow ids links discover endpoints new', action: () => setMode('crawl') },

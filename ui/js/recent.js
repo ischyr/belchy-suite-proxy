@@ -17,10 +17,11 @@ const KINDS = [
   { k: '', label: 'All' },
   { k: 'req', label: 'Requests' },
   { k: 'issue', label: 'Issues' },
+  { k: 'finding', label: 'Findings' },
   { k: 'rep', label: 'Repeater' },
   { k: 'ep', label: 'Endpoints' },
 ];
-const ICON = { req: 'history', issue: 'alert', rep: 'repeater', ep: 'sitemap' };
+const ICON = { req: 'history', issue: 'alert', finding: 'proof', rep: 'repeater', ep: 'sitemap' };
 
 let cfg = null; // { show(view), active() }
 let items = null; // [{ key, k, v, at, s: {label, sub, mono, badge}, x }]

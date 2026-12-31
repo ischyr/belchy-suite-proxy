@@ -9,6 +9,7 @@ import { VTable } from '../vtable.js';
 import { invoke, listen } from '../api.js';
 import { emit } from '../store.js';
 import { sendRequestToRepeater, sendTextToComparer, saveText } from '../actions.js';
+import { compareItem, openCompare } from '../comparewith.js';
 import { viewerMenu } from '../menus.js';
 import { vaultAccounts, vaultStatus, refreshVault } from '../vault.js';
 
@@ -215,6 +216,11 @@ async function rowMenu(row, e) {
       { sep: true });
   }
   items.push(
+    { label: 'Compare every identity’s answer', disabled: row.cells.filter((x) => x?.status != null).length < 1, action: async () => {
+      const all = [-1, ...columns.map((_, i) => i).filter((i) => row.cells[i]?.status != null)];
+      const got = await Promise.all(all.map(get));
+      openCompare(got.map((v, k) => v && compareItem(all[k] < 0 ? 'Original' : columns[all[k]].label, { sub: `${row.method} ${row.url.replace(/^[a-z]+:\/\/[^/]+/i, '')}`, status: all[k] < 0 ? row.orig_status : row.cells[all[k]].status, target: targetOf(row), entry: all[k] < 0 ? row.history_id : null, request: v.request?.size ? v.request : null, response: v.response?.size ? v.response : null })));
+    } },
     { label: 'Send original to Repeater', action: async () => { const v = await get(-1); v && sendRequestToRepeater(targetOf(row), v.request.raw, row.method); } },
     { label: 'Re-run the matrix on this request', action: () => runOn([row.history_id]) },
     { label: 'Copy URL', action: () => copyText(row.url) });
@@ -335,8 +341,8 @@ export function init(root) {
   segEl = h('div', { class: 'seg am-seg' });
   detailMeta = h('span', { class: 'av-detail-meta' });
   const tgt = () => { const r = rows.find((x) => x.id === sel.row); return r ? r.target : null; };
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'am-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: tgt }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'am-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: tgt, request: () => reqPane.text() }) });
+  reqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'am-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: tgt }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'am-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, target: tgt, request: () => reqPane.text() }) });
   table.link(reqPane, respPane);
   const detail = h('div', { class: 'card av-detail' }, h('div', { class: 'card-head' }, segEl, detailMeta), split([reqPane.el, respPane.el], { dir: 'h', key: 'am-msg' }));
 

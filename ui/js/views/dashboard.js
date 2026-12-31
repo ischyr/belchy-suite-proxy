@@ -212,7 +212,7 @@ function renderStrip() {
   const runningExt = exts.filter((e) => isRunning(e.id)).length;
   els.strip.textContent = '';
   appendAll(els.strip, 
-    pill('Intercept ', state.intercept ? 'On' : 'Off', '', state.intercept ? 'warn' : 'off', () => emit('navigate', 'intercept')),
+    pill('Intercept ', state.intercept ? (state.stopRules.only ? 'Rules' : 'On') : 'Off', '', state.intercept ? 'warn' : 'off', () => emit('navigate', 'intercept')),
     pill('Scope ', scope.length ? `${scope.length} rule${scope.length === 1 ? '' : 's'}` : 'All hosts', 'muted', null, () => emit('navigate', 'scope')),
     pill('Live audit ', la ? (laQueued ? `On · ${laQueued} queued` : 'On') : 'Off', '', la ? 'on' : 'off', async () => {
       await saveSettings({ live_audit: !la });

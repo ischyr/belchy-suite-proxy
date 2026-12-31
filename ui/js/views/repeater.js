@@ -5,7 +5,9 @@ import { createEditorPane, createMessagePane, requestUrl } from '../editor.js';
 import { invoke } from '../api.js';
 import { on, state } from '../store.js';
 import { pget, pset, onProjectFlush } from '../pstore.js';
-import { sendRequestToIntruder, sendTextToComparer, sendRequestToMacros } from '../actions.js';
+import { sendRequestToIntruder, sendTextToComparer, sendRequestToMacros, saveKey } from '../actions.js';
+import { compareItem, openCompare, requestSub, MAX_COMPARE } from '../comparewith.js';
+import { saveFinding, exchange } from '../findingsave.js';
 import { requestEditorMenu, requestEditorItems, viewerMenu, enableUrlEncodeTyping } from '../menus.js';
 import { createInspector, inspectorToggle, sidePanels } from '../inspector.js';
 import { createActionsPanel, actionsToggle, applyVars } from '../customactions.js';
@@ -50,7 +52,7 @@ const cur = () => tabs.find((t) => t.id === activeId);
 // Repeater tabs belong to the project (saved in MongoDB for disk projects).
 function persistNow() {
   pset('repeater', {
-    tabs: tabs.map((t) => ({ uid: t.uid, name: t.name, target: t.target, text: t.text, groupId: t.groupId || null, hidx: t.hidx, used: t.used || 0 })),
+    tabs: tabs.map((t) => ({ uid: t.uid, name: t.name, target: t.target, text: t.text, groupId: t.groupId || null, hidx: t.hidx, used: t.used || 0, ...(t.about ? { about: t.about } : {}) })),
     groups: groups.map((g) => ({ id: g.id, name: g.name, color: g.color, collapsed: !!g.collapsed })),
     active: tabs.findIndex((t) => t.id === activeId),
   });
@@ -79,7 +81,7 @@ function deferPersist() {
   if (persistTimer) persist();
 }
 
-function newTab({ name, target, text, groupId, uid, hist, hidx, used } = {}, activate = true) {
+function newTab({ name, target, text, groupId, uid, hist, hidx, used, about } = {}, activate = true) {
   const id = seq++;
   const t = {
     id,
@@ -87,6 +89,7 @@ function newTab({ name, target, text, groupId, uid, hist, hidx, used } = {}, act
     name: name || String(id),
     groupId: groupId || null,
     used: used || 0, // when it was last on screen, for Ctrl+Tab
+    about: about || '', // what it tests: the title of a finding saved from it
     target: target ? { ...target } : { host: 'example.com', port: 443, tls: true },
     text: text ?? DEFAULT_REQ,
     response: null,
@@ -541,6 +544,17 @@ function tabEl(t) {
   return el;
 }
 
+/** A tab as a column of the Comparer: the request that was sent and its answer. */
+function tabItem(t) {
+  if (t.id === activeId) readTarget();
+  const s = sentExchange(t);
+  const view = { raw: s.text || t.text || '', typed: true };
+  return compareItem(t.name, { sub: requestSub(view), status: t.status, ms: t.ms, target: s.target || t.target, request: view, response: t.response });
+}
+const answered = (list) => list.filter((t) => t.response);
+const compareState = (list) => { const n = answered(list).length; return { disabled: n < 2 || list.length > MAX_COMPARE, hint: list.length > MAX_COMPARE ? `up to ${MAX_COMPARE}` : n < 2 ? 'send them first' : '' }; };
+export const answeredTabs = () => answered(tabs).map(tabItem);
+
 function toggleCollapse(g) {
   g.collapsed = !g.collapsed;
   renderTabs();
@@ -567,6 +581,7 @@ function groupChip(g, members) {
     contextMenu(e.clientX, e.clientY, [
       { label: g.running ? 'Stop sending' : 'Send in order', hint: '▶', action: () => sendInOrder(g) },
       { label: 'Change cookie, header or host…', action: () => changeMany({ group: g.id }) },
+      { label: 'Compare the answers', ...compareState(members), action: () => openCompare(members.map(tabItem)) },
       { label: g.collapsed ? 'Expand' : 'Collapse', action: () => toggleCollapse(g) },
       { sep: true },
       { header: 'Race / timing (results in a window)' },
@@ -896,6 +911,23 @@ function renderResponse() {
 function sentExchange(t) {
   const e = t.hist[t.hidx];
   return e && e.response === t.response ? { target: e.target, text: e.text } : { target: t.target, text: t.text };
+}
+
+/** The exchange on screen, for a finding: what was sent, not what was typed since. */
+function findingSource(marker = '') {
+  readTarget();
+  const t = cur();
+  const s = sentExchange(t);
+  const r = t.response;
+  const title = t.about ? { title: t.about } : {};
+  if (!r) return { list: [exchange(t.target, reqPane.editor.value)], preset: title };
+  const changed = toEditorText(s.text || '').trim() !== toEditorText(reqPane.editor.value).trim();
+  return { list: [exchange(s.target, s.text || reqPane.editor.value, r, marker)],
+    preset: { ...title, ...(changed && s.text ? { note: 'The request in the tab was changed after this response came. The one that was sent is saved.' } : {}) } };
+}
+async function saveAsFinding() {
+  const s = findingSource(respPane.editor.selection().text.trim());
+  await saveFinding(s.list || s, s.preset);
 }
 
 function renderFollow(t) {
@@ -1250,6 +1282,7 @@ export function init(root) {
     h('div', { class: 'target' }, schemeSel, hostIn, portIn),
     protoSeg,
     h('div', { class: 'spacer' }),
+    h('button', { class: 'btn ghost sm', title: 'Keep this request and its response as the proof of a finding (Ctrl+Shift+S)', onclick: saveAsFinding }, iconEl('proof'), 'Save as finding'),
     clSwitch,
   );
 
@@ -1265,7 +1298,7 @@ export function init(root) {
     empty: NOT_SENT,
     storeKey: 'rep-resp',
     renderable: true,
-    menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => cur().target }),
+    menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => cur().target, finding: findingSource }),
   });
   reqPane.footRight.append(
     h('button', { class: 'btn ghost sm', onclick: () => sendRequestToIntruder(cur().target, reqPane.editor.value) }, 'To Intruder'),
@@ -1334,8 +1367,15 @@ export function init(root) {
     if (t) activateTab(t.id);
     else toast('That Repeater tab is no longer open', 'info');
   });
-  on('send:repeater', ({ target, text, name, send: go }) => {
-    newTab({ target, text, name });
+  // several tabs as one group; `join` adds them to a group of that name when there is one
+  on('send:repeater:group', ({ name, tabs: list, join }) => {
+    const g = (join && groups.find((x) => x.name === name)) || newGroup(name);
+    g.collapsed = false;
+    const first = list.map((t) => newTab({ ...t, groupId: g.id }, false))[0];
+    if (first) activateTab(first.id);
+  });
+  on('send:repeater', ({ target, text, name, about, send: go }) => {
+    newTab({ target, text, name, about });
     if (go) send(); // a confirmed Ctrl+K AI plan asked to send it once
   });
 }
@@ -1361,6 +1401,9 @@ export function onKey(e) {
   } else if (k === 'a' && e.shiftKey) {
     e.preventDefault();
     showTabList();
+  } else if (saveKey(e)) {
+    e.preventDefault();
+    saveAsFinding();
   } else if (k === 'f' && e.shiftKey) {
     e.preventDefault();
     follow();
@@ -1389,6 +1432,7 @@ function menuOpts() {
     setTarget: (target) => { cur().target = { ...target }; renderTarget(); persist(); },
     name: () => cur().name,
     response: () => cur().response,
+    finding: findingSource,
     history: () => cur().hist,
     duplicate,
   };
@@ -1410,6 +1454,7 @@ export function paletteActions() {
   if (!reqPane) return [];
   return [
     { label: 'Send request', hint: 'Ctrl+Enter', keywords: 'repeater go run', action: () => send() },
+    { label: 'Save as finding…', hint: 'Ctrl+Shift+S', keywords: 'finding proof evidence vulnerability report repeater', action: saveAsFinding },
     { label: 'Follow redirect', hint: 'Ctrl+Shift+F', keywords: 'repeater location 302', action: () => follow() },
     { label: 'New Repeater tab', hint: 'Ctrl+T', action: () => newTab() },
     { label: 'Find a Repeater tab…', hint: 'Ctrl+Shift+A', keywords: 'repeater all tabs list search switch', action: () => tabListOpen() || showTabList() },
@@ -1419,6 +1464,7 @@ export function paletteActions() {
     { label: 'Group tabs by endpoint', keywords: 'repeater groups organise', action: groupByEndpoint },
     { label: 'Change many tabs… (cookie, header or host)', keywords: 'repeater bulk replace session expired token login authorization all tabs group', action: () => changeMany() },
     ...(groupOf(cur()) ? [
+      ...(compareState(tabs.filter((x) => x.groupId === cur().groupId)).disabled ? [] : [{ label: `Compare the answers of group “${groupOf(cur()).name}”`, keywords: 'repeater comparer diff fields', action: () => openCompare(tabs.filter((x) => x.groupId === cur().groupId).map(tabItem)) }]),
       { label: `Send group “${groupOf(cur()).name}” in order`, keywords: 'repeater group sequence flow run', action: () => sendInOrder(groupOf(cur())) },
       { label: `Close all tabs in group “${groupOf(cur()).name}”`, keywords: 'repeater group close', action: () => closeGroup(groupOf(cur())) },
     ] : []),

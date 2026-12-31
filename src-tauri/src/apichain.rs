@@ -142,7 +142,7 @@ fn leaf_paths(v: &Value, at: String, out: &mut Vec<(String, String)>, depth: usi
 }
 
 /// The ID in an answer: at the known place, else the best-named one near the top.
-fn extract(v: &Value, at: &str, name: &str, what: &str) -> Option<Value> {
+pub(crate) fn extract(v: &Value, at: &str, name: &str, what: &str) -> Option<Value> {
     fn follow<'a>(v: &'a Value, at: &str) -> Option<&'a Value> {
         let mut cur = v;
         for part in at.split('.') {
@@ -515,11 +515,13 @@ pub struct RunSpec {
     /// delete what the run created
     pub cleanup: bool,
     pub delay_ms: u64,
+    /// requests written by hand on the Endpoints page, by document key ("GET /orders/{id}")
+    pub texts: HashMap<String, String>,
 }
 
 impl Default for RunSpec {
     fn default() -> Self {
-        Self { options: Default::default(), keys: Vec::new(), who: "latest".into(), fresh: true, learn: true, cleanup: false, delay_ms: 0 }
+        Self { options: Default::default(), keys: Vec::new(), who: "latest".into(), fresh: true, learn: true, cleanup: false, delay_ms: 0, texts: HashMap::new() }
     }
 }
 
@@ -674,6 +676,9 @@ impl<'a> Runner<'a> {
     async fn prepare(&mut self, i: usize) -> Result<(String, Vec<Used>), String> {
         let m = self.m;
         let o = &m.ops[i];
+        if let Some(t) = self.spec.texts.get(&o.doc.key).filter(|_| o.documented) {
+            return Ok((t.replace("\r\n", "\n"), Vec::new()));
+        }
         let mut used: Vec<Used> = Vec::new();
         let sample = self.sample(i);
         let mut real: HashMap<(String, String), Value> = HashMap::new();
@@ -1078,7 +1083,7 @@ pub async fn check_logins(eng: &Engine, id: u64, ids: Vec<u64>, base: String) {
             continue;
         }
         let res = match apisend::check_scope(eng, &target) {
-            Ok(()) => apisend::send(eng, &target, &text, &Who::Nobody, "Documented login · without it").await,
+            Ok(()) => apisend::send(eng, &target, &text, &Who::Nobody, crate::apitry::NO_LOGIN).await,
             Err(e) => Err(e),
         };
         match res {
@@ -1099,6 +1104,7 @@ pub async fn check_logins(eng: &Engine, id: u64, ids: Vec<u64>, base: String) {
                     _ => ("closed".into(), format!("{} without a login", g.status)),
                 };
                 open += (row.verdict == "open") as usize;
+                apisend::note(eng, &g, format!("{} · {}", crate::apitry::NO_LOGIN, row.verdict));
             }
         }
         let _ = eng.app.emit("apilogin:row", (id, &row));

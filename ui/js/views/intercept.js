@@ -13,6 +13,7 @@ import { explainItem, requestEditorMenu, requestEditorItems, convertSelectionIte
 import { contextMenu, debounce } from '../util.js';
 import { createInspector, inspectorToggle, withInspector } from '../inspector.js';
 import { floatBarOpen, setFloatBar } from '../floatctl.js';
+import { stopStrip, stopItems, stopsOnlyMatches, waitingFor } from '../stoprules.js';
 
 function targetOf(p) {
   return { host: p.host, port: p.port, tls: p.tls };
@@ -45,7 +46,9 @@ function editorMenu(e) {
   if (!p) return;
   const ed = pane.editor;
   if (p.kind === 'request') {
-    requestEditorMenu(e, { editor: ed, getTarget: () => targetOf(p), name: () => `${p.method} ${p.path}` });
+    const opts = { editor: ed, getTarget: () => targetOf(p), name: () => `${p.method} ${p.path}` };
+    if (e.explain) return requestEditorMenu(e, opts);
+    contextMenu(e.clientX, e.clientY, [{ label: 'Intercept', submenu: stopItems(p) }, { sep: true }, ...requestEditorItems(opts)]);
     return;
   }
   const sel = ed.selection().text;
@@ -309,7 +312,13 @@ export function init(root) {
       { key: 'status', label: 'Status', width: 70, html: (r) => (r.status ? `<span class="${statusClass(r.status)}">${r.status}</span>` : '') },
     ],
     sort: null,
-    empty: () => (state.intercept ? es.idle('Waiting for a request', 'Browse the target: each request stops here first.', 'intercept') : es.idle('Nothing held', 'Turn Intercept on and browse: each request stops here so you can edit it.', 'intercept')),
+    empty: () => (state.intercept && stopsOnlyMatches() ? es.idle('Waiting for a match', state.stopRules?.list?.some((r) => r.enabled && r.action === 'stop' && !r.error) ? `Browse normally. Only this stops here: ${waitingFor()}` : 'No rule is on, so everything passes. Add one with + Rule.', 'intercept') : state.intercept ? es.idle('Waiting for a request', 'Browse the target: each request stops here first.', 'intercept') : es.idle('Nothing held', 'Turn Intercept on and browse: each request stops here so you can edit it.', 'intercept')),
+    onContext: (r, e) => contextMenu(e.clientX, e.clientY, [
+      { label: 'Forward', hint: 'Ctrl+Enter', action: () => decide('forward') },
+      { label: 'Drop', hint: 'Ctrl+D', action: () => decide('drop') },
+      { sep: true },
+      ...stopItems(r),
+    ]),
     onSelect: (r) => {
       selected = r.iid;
       showSelected();
@@ -351,9 +360,10 @@ export function init(root) {
   copEl.hidden = !cop.open;
   copBtn.classList.toggle('on', cop.open);
 
-  root.append(toolbar, split([h('div', { class: 'card' }, table.el), h('div', { class: 'cop-wrap' }, withInspector(pane.el, insp), copEl)], { dir: 'v', key: 'intercept-v', initial: 0.28 }));
+  root.append(toolbar, stopStrip({ held: current }), split([h('div', { class: 'card' }, table.el), h('div', { class: 'cop-wrap' }, withInspector(pane.el, insp), copEl)], { dir: 'v', key: 'intercept-v', initial: 0.28 }));
   on('intercept', sync);
   on('intercept-state', renderToggle);
+  on('intercept-rules', () => table.refreshEmpty());
   on('settings', renderToggle);
   sync();
   showSelected();

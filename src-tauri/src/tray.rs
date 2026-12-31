@@ -57,7 +57,7 @@ pub fn sync(app: &AppHandle) {
 fn create(app: &AppHandle) -> tauri::Result<()> {
     static LISTENING: AtomicBool = AtomicBool::new(false);
     if !LISTENING.swap(true, Ordering::SeqCst) {
-        for ev in ["intercept:state", "intercept:queue", "proxy:status", "settings:changed", "profiles:changed"] {
+        for ev in ["intercept:state", "intercept:rules", "intercept:queue", "proxy:status", "settings:changed", "profiles:changed"] {
             let a = app.clone();
             app.listen_any(ev, move |_| refresh(&a));
         }
@@ -153,6 +153,8 @@ struct View {
     addr: String,
     error: Option<String>,
     intercept: bool,
+    /// it stops only what matches the rules
+    by_rules: bool,
     waiting: usize,
     notifications: bool,
     floatbar: bool,
@@ -167,6 +169,7 @@ fn view(app: &AppHandle, eng: &Engine) -> View {
         addr: st.addr.clone(),
         error: st.error.clone(),
         intercept: eng.intercept.enabled(),
+        by_rules: eng.intercept.rules().only(),
         waiting: eng.intercept.waiting(),
         notifications: eng.settings().notifications.enabled,
         floatbar: crate::floatbar::is_open(app),
@@ -185,7 +188,7 @@ fn tooltip(v: &View) -> String {
     } else {
         t.push_str(" · starting");
     }
-    t.push_str(if v.intercept { " · Intercept ON" } else { " · intercept off" });
+    t.push_str(if v.intercept && v.by_rules { " · Intercept ON, by rules" } else if v.intercept { " · Intercept ON" } else { " · intercept off" });
     if v.waiting > 0 {
         t.push_str(&format!(" ({} waiting)", v.waiting));
     }
@@ -340,7 +343,7 @@ mod tests {
 
     #[test]
     fn tooltip_and_badge() {
-        let v = View { listening: true, addr: "127.0.0.1:8080".into(), error: None, intercept: true, waiting: 3, notifications: true, floatbar: false, profile: Some(("Client A – VPN".into(), true)), profiles: vec![] };
+        let v = View { listening: true, addr: "127.0.0.1:8080".into(), error: None, intercept: true, by_rules: false, waiting: 3, notifications: true, floatbar: false, profile: Some(("Client A – VPN".into(), true)), profiles: vec![] };
         let t = tooltip(&v);
         assert!(t.starts_with("Belchy · 127.0.0.1:8080 · Intercept ON (3 waiting)\nProfile: Client A – VPN (modified)"), "{t}");
         assert!(t.chars().count() <= 127);

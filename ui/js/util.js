@@ -303,6 +303,9 @@ function openAt(items, x, y, level, flipX = null) {
   const top = Math.max(margin, Math.min(y, innerHeight - h - margin));
   menu.style.top = top + 'px';
   menu.style.maxHeight = innerHeight - top - margin + 'px';
+  // a menu that scrolls is wider by its scrollbar
+  const over = Math.max(margin, left) + menu.offsetWidth - (innerWidth - margin);
+  if (over > 0) menu.style.left = Math.max(margin, left - over) + 'px';
   openMenus.push(menu);
 }
 export function contextMenu(x, y, items) {

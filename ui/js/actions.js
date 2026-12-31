@@ -3,6 +3,7 @@ import { invoke } from './api.js';
 import { state, emit } from './store.js';
 import { copyText, toEditorText, toast, h, modal, confirmDialog } from './util.js';
 import { togglePin, isPinned, setPinned } from './pins.js';
+import { saveFinding, inOrder } from './findingsave.js';
 import { rowById } from './store.js';
 
 export const getEntry = (id) => invoke('history_get', { id });
@@ -307,7 +308,7 @@ export async function sendToJwtTest(id) {
   if (e) sendRequestToJwtTest(e.target, e.request.raw);
 }
 
-/** Loads a request into API spec ▸ Learn an endpoint (does not run it). */
+/** Loads a request into API ▸ Learn an endpoint (does not run it). */
 export function sendRequestToApiLearn(target, text) {
   emit('send:api-learn', { target, text: toEditorText(text) });
 }
@@ -318,12 +319,12 @@ export async function sendToApiLearn(id) {
 
 /** Replaces the IDs in a request by real ones, from objects that exist or are made for it.
  *  Resolves to the new text, or null when nothing was changed. */
-export async function fillRealIds(target, text, fresh) {
+export async function fillRealIds(target, text, fresh, who = 'latest') {
   if (fresh && !(await confirmDialog('Create new objects for this request?', 'Belchy looks which endpoint gives each ID this request needs and calls it, so new objects appear on the server.', { ok: 'Create and fill in' }))) return null;
   toast('Looking for real IDs…', 'info', 1800);
   let r;
   try {
-    r = await invoke('apichain_fill', { target, request: toEditorText(text), who: 'latest', fresh });
+    r = await invoke('apichain_fill', { target, request: toEditorText(text), who, fresh });
   } catch (e) {
     toast(String(e), 'error', 7000);
     return null;
@@ -370,7 +371,9 @@ export async function sendToComparer(id, part) {
   if (!e) return;
   if (part === 'response') {
     if (!e.response) return toast('This item has no response', 'warn');
-    sendTextToComparer(e.response.raw, `response #${id}`);
+    // compressed bodies are decoded, the rest stays as it was sent
+    const v = e.response;
+    sendTextToComparer((v.notes || []).some((n) => n !== 'chunked') ? v.pretty : v.raw, `response #${id}`);
   } else sendTextToComparer(e.request.raw, `request #${id}`);
 }
 
@@ -529,6 +532,7 @@ export function entryShortcuts(e, id) {
     deleteEntries([id]);
     return true;
   }
+  if (saveKey(e)) { e.preventDefault(); saveFinding([{ entry: id }]); return true; }
   const mod = e.ctrlKey || e.metaKey;
   if (!mod || e.shiftKey || e.altKey) return false;
   const k = e.key.toLowerCase();
@@ -538,7 +542,11 @@ export function entryShortcuts(e, id) {
   return false;
 }
 
+/** Ctrl+Shift+S: save as finding. */
+export const saveKey = (e) => (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 's';
+
 function manyShortcuts(e, ids) {
+  if (saveKey(e)) { e.preventDefault(); saveFinding(inOrder(ids)); return true; }
   if (e.key === 'Delete' && !e.target.closest('textarea, input')) {
     e.preventDefault();
     deleteEntries(ids);

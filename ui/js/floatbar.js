@@ -6,6 +6,7 @@ import { invoke, listen } from './api.js';
 import { hydrateIcons, icon } from './icons.js';
 import { h, save, statusClass, installChromeGuards } from './util.js';
 import { initTheme } from './theme.js';
+import { hostsInRules } from './privacyrules.js';
 import { initPrivacy } from './privacy.js';
 
 const T = window.__TAURI__;
@@ -13,6 +14,7 @@ const SEV_RANK = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
 let queue = [];
 let on = false;
+let rules = { only: false, list: [] };
 let responses = false;
 let editing = null; // iid being edited
 let lastHead = null;
@@ -69,10 +71,15 @@ root.append(bar, editor);
 
 const head = () => queue[0] || null;
 
+function waiting() {
+  const l = rules.list.filter((r) => r.enabled && r.action === 'stop');
+  return l.length ? `Waiting for ${l.length === 1 ? l[0].filter : `one of ${l.length} rules`}` : 'No rule is on, so nothing stops';
+}
+
 function render() {
   const m = head();
   toggle.classList.toggle('on', on);
-  toggle.querySelector('.fb-tl').textContent = on ? (responses ? 'Intercept · both' : 'Intercept on') : 'Intercept off';
+  toggle.querySelector('.fb-tl').textContent = on ? (rules.only ? 'Intercept · rules' : responses ? 'Intercept · both' : 'Intercept on') : 'Intercept off';
   bar.classList.toggle('held', !!m);
   if (m) {
     kind.textContent = m.kind === 'response' ? 'RESP' : 'REQ';
@@ -89,7 +96,7 @@ function render() {
     kind.textContent = '';
     kind.className = 'fb-kind';
     method.textContent = '';
-    where.replaceChildren(h('span', { class: 'fb-idle', 'data-tauri-drag-region': '' }, on ? 'Nothing held — waiting for the browser' : 'Intercept is off — traffic flows through'));
+    where.replaceChildren(h('span', { class: 'fb-idle', 'data-tauri-drag-region': '' }, on ? (rules.only ? waiting() : 'Nothing held — waiting for the browser') : 'Intercept is off — traffic flows through'));
     where.title = '';
     status.textContent = '';
     pos.textContent = '';
@@ -197,13 +204,14 @@ addEventListener('keydown', (e) => {
 });
 
 async function main() {
-  initPrivacy(() => ({ hosts: queue.map((q) => q.host) }), { quiet: true });
+  initPrivacy(() => ({ hosts: [...queue.map((q) => q.host), ...hostsInRules(rules?.list)] }), { quiet: true });
   initTheme();
   installChromeGuards();
   hydrateIcons();
   // subscribe first, then read the current state, so nothing is missed in between
   await listen('intercept:queue', (q) => { queue = q || []; render(); });
   await listen('intercept:state', (s) => { on = s.enabled; responses = s.responses; render(); });
+  await listen('intercept:rules', (r) => { rules = r; render(); });
   await listen('oob:hit', () => { oob++; renderCounts(); });
   await listen('issues:new', (list) => {
     for (const i of list || []) {
@@ -219,6 +227,7 @@ async function main() {
     const proj = st.project?.kind === 'temp' ? 'Temporary project' : st.project?.name || st.project?.db || '';
     logo.title = `Belchy${proj ? ' · ' + proj : ''}${st.status?.addr ? ' · ' + st.status.addr : ''}\nDrag here to move the bar`;
     queue = (await invoke('intercept_list')) || [];
+    rules = await invoke('intercept_rules');
   } catch (e) {
     toast(String(e), 'error');
   }

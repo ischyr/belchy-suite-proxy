@@ -275,8 +275,8 @@ export function init(root) {
   verdictEl = h('div', { class: 'ap-vwrap' });
   table = new VTable({ columns: stepColumns(), sort: { key: 'n', dir: 1 }, storeKey: 'autopilot-steps', empty: () => (cur?.state === 'running' ? es.busy('The first step is on its way.') : es.done('No steps', 'The run ended before its first request.')), onSelect: (s) => { selStep = s.n; showStep(s); }, rowClass: (s) => 'ap-row-' + s.kind + (s.signals?.length ? ' ap-row-sig' : '') });
   stepMeta = h('span', { class: 'iw-meta' });
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select a step', storeKey: 'ap-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => cur?.target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a step', storeKey: 'ap-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => cur?.target }) });
+  reqPane = createMessagePane({ title: 'Request', empty: 'Select a step', storeKey: 'ap-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: () => cur?.target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a step', storeKey: 'ap-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, target: () => cur?.target }) });
   table.link(reqPane, respPane);
   const steps = h('div', { class: 'card ap-steps' }, h('div', { class: 'card-head' }, h('span', { class: 'card-title' }, 'Steps'), h('div', { class: 'spacer' })), table.el);
   const detail = h('div', { class: 'card ap-detail' }, h('div', { class: 'card-head' }, stepMeta), split([reqPane.el, respPane.el], { dir: 'h', key: 'ap-msg' }));

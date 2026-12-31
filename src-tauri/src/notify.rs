@@ -30,6 +30,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("oob", "Out-of-band (OOB) hits"),
     ("issues", "New issues"),
     ("captcha", "CAPTCHA / bot challenge pauses"),
+    ("intercept", "Intercept stopped what a rule waits for"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

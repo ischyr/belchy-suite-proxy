@@ -14,6 +14,8 @@ import { invoke } from './api.js';
 import { categoryName } from './fuzzpayloads.js';
 import { paneBlock } from './explainblock.js';
 import { featureOn } from './edition.js';
+import { exchange } from './findingsave.js';
+import { MAX_COMPARE } from './comparewith.js';
 
 const GREP_KEY = 'belchy.intruder.grep';
 const HIGHLIGHTS = [['red', '#ef6461'], ['orange', '#f0963c'], ['yellow', '#e8c46a'], ['green', '#59c47d'], ['cyan', '#5fd1d6'], ['blue', '#6cb6ff'], ['magenta', '#c478f0'], ['gray', '#a0a0aa']];
@@ -173,6 +175,7 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
     columns: [...allBase(), ...grepColumns()],
     sort: { key: 'idx', dir: 1 },
     storeKey: storePrefix + '-results',
+    multi: true,
     empty: () => (!attack ? es.idle('Not started yet', `Fill in Configure, then press ${fuzz ? 'Start fuzzing' : 'Start attack'}. Every request and response is listed here.`, fuzz ? 'crosshair' : 'intruder')
       : attack.rows.length ? es.noMatch()
         : attack.finished ? es.done('No results', 'The run ended before any request was sent.') : es.busy()),
@@ -377,14 +380,36 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
 
   // ---------------------------------------------------------------- menus
   const get = (row) => invoke('intruder_get', { id: attack.id, idx: row.idx });
+  /** Several results are selected: what makes sense for all of them. */
+  function rowsMenu(rows, e) {
+    const n = rows.length;
+    const many = n > MAX_COMPARE ? { disabled: true, hint: `up to ${MAX_COMPARE}` } : {};
+    const compare = (part) => send('compare', { attack: attack.id, target: attack.target, part, rows: rows.map((r) => ({ idx: r.idx, label: r.payloads.join(' | '), status: r.status, ms: r.ms })) });
+    contextMenu(e.clientX, e.clientY, [
+      { header: `${n.toLocaleString()} results selected` },
+      { label: `Compare the ${n.toLocaleString()} responses`, disabled: rows.filter((r) => !r.error).length < 2, ...many, action: () => compare('response') },
+      { label: `Compare the ${n.toLocaleString()} requests`, ...many, action: () => compare('request') },
+      { sep: true },
+      { label: 'Highlight', submenu: [
+        ...HIGHLIGHTS.map(([name, color]) => ({ label: name[0].toUpperCase() + name.slice(1), swatch: color, action: () => { for (const r of rows) r.highlight = name; table.schedule(); } })),
+        { sep: true },
+        { label: 'None', action: () => { for (const r of rows) r.highlight = null; table.schedule(); } },
+      ] },
+      { label: 'Copy the payloads', action: () => copyText(rows.map((r) => r.payloads.join('\t')).join('\n')) },
+    ]);
+  }
+
   function rowMenu(row, e) {
     if (!attack) return;
+    const picks = new Set(table.shownPicks());
+    if (picks.size > 1) return rowsMenu(table.view.filter((r) => picks.has(r.id)), e);
     contextMenu(e.clientX, e.clientY, [
       { header: `#${row.idx + 1}  ${row.payloads.join(' | ')}` },
       { label: 'Send to Repeater', hint: 'Ctrl+R', action: async () => { const r = await get(row); r && send('repeater', { target: attack.target, text: r.request.raw, name: `Intruder #${row.idx + 1}` }); } },
       { label: 'Send to Intruder', action: async () => { const r = await get(row); r && send('intruder', { target: attack.target, text: r.request.raw }); } },
       { label: 'Send to Fuzzer', action: async () => { const r = await get(row); r && send('fuzzer', { target: attack.target, text: r.request.raw }); } },
       { label: 'Send to Macros', action: async () => { const r = await get(row); r && send('macros', { target: attack.target, text: r.request.raw, name: `Intruder #${row.idx + 1}` }); } },
+      { label: 'Save as finding…', action: async () => { const r = await get(row); r && send('finding', { sources: [exchange(attack.target, r.request, r.response)] }); } },
       { label: 'Send to Comparer (request)', action: async () => { const r = await get(row); r && send('comparer', { text: r.request.raw, label: `intruder request #${row.idx + 1}` }); } },
       { label: 'Send to Comparer (response)', disabled: !!row.error, action: async () => { const r = await get(row); r && r.response && send('comparer', { text: r.response.raw, label: `intruder response #${row.idx + 1}` }); } },
       { sep: true },
@@ -420,6 +445,7 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
       kind === 'request' && targetOf() && { label: 'Send to Intruder', action: () => send('intruder', { target: targetOf(), text: raw }) },
       kind === 'request' && targetOf() && { label: 'Send to Macros', action: () => send('macros', { target: targetOf(), text: raw, name: 'Intruder' }) },
       { label: `Explain ${sel.trim() ? 'the selection' : `this ${kind}`}`, disabled: !featureOn('assistant'), hint: featureOn('assistant') ? 'Alt+E' : 'Pro', action: () => explain(pane.el.getBoundingClientRect()) },
+      targetOf() && reqPane.current() && { label: 'Save as finding…', action: () => send('finding', { sources: [exchange(targetOf(), reqPane.current(), respPane.current(), kind === 'response' ? sel.trim() : '')] }) },
       { label: 'Send to Comparer', action: () => send('comparer', { text: raw, label: `intruder ${kind}` }) },
       { label: sel ? 'Send selection to Decoder' : 'Send to Decoder', action: () => send('decoder', { text: sel || toEditorText(v.pretty) }) },
       sel && kind === 'response' && { label: 'Filter results by selection', action: () => { termIn.value = sel; filter.term = sel; filter.regex = false; regexBtn.classList.remove('on'); filterChanged(); } },
@@ -447,7 +473,7 @@ export function createAttackResults({ send, saveText, storePrefix = 'int', heade
     setAttack(a) {
       if (!attack || !a || a.id !== attack.id) {
         loadToken++;
-        table.selectedId = null;
+        table.select(null);
         reqPane.setEmpty('Select a result to see the request');
         respPane.setEmpty('Select a result to see the response');
       }

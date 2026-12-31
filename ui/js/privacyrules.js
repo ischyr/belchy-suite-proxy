@@ -44,6 +44,17 @@ export function siteOf(host) {
   return p.slice(p[p.length - 1].length === 2 && SECOND.has(p[p.length - 2]) ? -3 : -2).join('.');
 }
 
+/** Hosts named in Intercept rules ("host:*.acme.com,pay.acme.com"): perhaps nobody went there yet. */
+export function hostsInRules(list) {
+  const out = [];
+  for (const { filter } of list || []) {
+    for (const m of String(filter).matchAll(/(?<!\w)(?:host:|url:(?=\S*:\/\/))("[^"]*"|\S+)/gi)) {
+      for (const h of m[1].replace(/\\\./g, '.').replace(/(\w)\/.*$/, '$1').match(/[\w-]+(?:\.[\w-]+)+/g) || []) if (/[a-z]$|^[\d.]+$/i.test(h)) out.push(h);
+    }
+  }
+  return out;
+}
+
 /** Overlapping or touching ranges become one. */
 function merge(r) {
   if (r.length < 2) return r;

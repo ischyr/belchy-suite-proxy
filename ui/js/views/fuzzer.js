@@ -9,8 +9,10 @@ import { invoke } from '../api.js';
 import { on, state } from '../store.js';
 import { pget, pset } from '../pstore.js';
 import { sendRequestToRepeater, sendTextToComparer, sendToDecoder, sendRequestToIntruder, sendRequestToMacros, saveText } from '../actions.js';
+import { saveFinding } from '../findingsave.js';
 import { convertSelectionItem, clipboardItems } from '../menus.js';
 import { createAttackResults } from '../attackresults.js';
+import { compareResults } from '../comparewith.js';
 import { explainBlock } from '../explain.js';
 import { CATEGORIES } from '../fuzzpayloads.js';
 
@@ -269,8 +271,10 @@ function send(kind, p) {
   if (kind === 'repeater') sendRequestToRepeater(p.target, p.text, p.name);
   else if (kind === 'intruder') sendRequestToIntruder(p.target, p.text);
   else if (kind === 'comparer') sendTextToComparer(p.text, p.label);
+  else if (kind === 'compare') compareResults(p);
   else if (kind === 'decoder') sendToDecoder(p.text);
   else if (kind === 'macros') sendRequestToMacros(p.target, p.text, p.name);
+  else if (kind === 'finding') saveFinding(p.sources);
   else if (kind === 'explain') explainBlock(p.block, p.anchor);
   else if (kind === 'fuzzer') loadRequest(p.target, p.text);
 }

@@ -6,8 +6,10 @@ mod apichain;
 mod apicrawl;
 mod apigrid;
 mod apidoc;
+mod apiimport;
 mod apisend;
 mod apiteach;
+mod apitry;
 mod authtest;
 mod paramqueue;
 mod autopilot;
@@ -19,6 +21,7 @@ mod bypass;
 mod ca;
 mod checks;
 mod facts;
+mod fieldcompare;
 mod findings;
 mod passivepack;
 mod client;
@@ -79,6 +82,7 @@ mod askproject;
 mod http;
 mod http2;
 mod intercept;
+mod stoprules;
 mod instances;
 mod intruder;
 mod invisible;
@@ -95,6 +99,8 @@ mod smuggle;
 mod oob;
 mod macros;
 mod organizer;
+mod proofs;
+mod testcases;
 mod payloadfile;
 mod pdftext;
 mod project;
@@ -234,6 +240,14 @@ fn main() {
             commands::apispec_build,
             commands::apidoc_get,
             commands::apidoc_clear,
+            commands::apidoc_files,
+            commands::apidoc_use,
+            commands::apidoc_open_text,
+            commands::apitry_view,
+            commands::apitry_detail,
+            commands::apitry_send, commands::apitry_dress,
+            commands::apitry_login,
+            commands::apitry_login_set,
             commands::apidoc_open,
             commands::apidoc_open_path,
             commands::apidoc_open_url,
@@ -291,6 +305,10 @@ fn main() {
             commands::intercept_list,
             commands::intercept_decide,
             commands::intercept_forward_all,
+            commands::intercept_rules,
+            commands::intercept_rules_set,
+            commands::intercept_rule_try,
+            commands::intercept_forward_unmatched,
             floatbar::float_bar_set,
             floatbar::float_bar_is_open,
             floatbar::float_bar_expand,
@@ -310,6 +328,7 @@ fn main() {
             commands::open_attack_window,
             commands::transform,
             commands::diff_text,
+            commands::compare_fields,
             commands::render_prepare,
             commands::rewrite_preview,
             commands::authz_config,
@@ -396,6 +415,11 @@ fn main() {
             commands::issues_delete,
             commands::issues_clear,
             commands::issue_add,
+            commands::finding_list, commands::finding_save, commands::finding_update, commands::finding_delete, commands::finding_undo,
+            commands::finding_proof, commands::finding_proof_update, commands::finding_proof_delete, commands::finding_retest,
+            commands::finding_report, commands::finding_report_save,
+            commands::cases_list, commands::cases_pick, commands::cases_make, commands::cases_more, commands::cases_stop,
+            commands::cases_ready, commands::cases_update, commands::cases_delete, commands::cases_undo,
             commands::organizer_add,
             commands::organizer_list,
             commands::organizer_get,

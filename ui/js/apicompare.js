@@ -1,4 +1,4 @@
-// API spec ▸ Compare: the client's API file against the traffic (backend: apidoc.rs). Three lists:
+// API ▸ Compare: the client's API file against the traffic (backend: apidoc.rs). Three lists:
 // documented but never called, called but not documented, answers that differ from the document.
 // A fourth one sends requests again without the login the document asks for (apichain.rs).
 import { h, toast, split, esc, contextMenu, copyText, statusClass, fmtBytes, debounce, confirmDialog } from './util.js';

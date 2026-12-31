@@ -567,8 +567,8 @@ export function init(root) {
     onSelect: loadRow,
     rowClass: (r) => (r.error ? 'err' : ''),
   });
-  reqView = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'mac-res-req', menu: (e) => viewerMenu(e, { pane: reqView, kind: 'request', target: () => rowTarget() }) });
-  respView = createMessagePane({ title: 'Response', empty: 'No response', storeKey: 'mac-res-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respView, kind: 'response', request: () => reqView.text(), target: () => rowTarget() }) });
+  reqView = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'mac-res-req', menu: (e) => viewerMenu(e, { pane: reqView, kind: 'request', pair: () => respView, target: () => rowTarget() }) });
+  respView = createMessagePane({ title: 'Response', empty: 'No response', storeKey: 'mac-res-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respView, kind: 'response', pair: () => reqView, request: () => reqView.text(), target: () => rowTarget() }) });
   table.link(reqView, respView);
   const resultsCard = h('div', { class: 'card' },
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Run'), h('div', { class: 'progress' }, progressBar), progressText,

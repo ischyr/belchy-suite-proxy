@@ -35,6 +35,7 @@ function renderFields() {
 
 const SHORTCUTS = [
   ['Toggle intercept', 'Ctrl+Shift+I'],
+  ['Save the request as a finding', 'Ctrl+Shift+S'],
   ['Forward / Drop intercepted message', 'Ctrl+Enter / Ctrl+D'],
   ['Send to Repeater / Intruder (History, Sitemap)', 'Ctrl+R / Ctrl+I'],
   ['Send request (Repeater)', 'Ctrl+Enter'],

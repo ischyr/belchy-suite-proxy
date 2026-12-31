@@ -446,7 +446,8 @@ async fn exchange(client: &mut Client<'_>, eng: &Arc<Engine>, target: Target, re
     let id = entry.id;
     let mut request = request;
 
-    if eng.should_intercept(&target) {
+    let held = eng.stops_request(&target, &request);
+    if held {
         eng.update_ref(entry,|e| e.state = EntryState::Intercepted);
         let decision = eng
             .intercept
@@ -537,7 +538,7 @@ async fn exchange(client: &mut Client<'_>, eng: &Arc<Engine>, target: Target, re
         edited_response = true;
     }
 
-    if eng.intercept.responses() && eng.should_intercept(&target) {
+    if eng.stops_response(&target, &request, &response, held) {
         eng.update_ref(entry,|e| e.state = EntryState::Intercepted);
         let decision = eng
             .intercept

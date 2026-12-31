@@ -202,16 +202,80 @@ pub async fn apidoc_get(eng: Eng<'_>) -> Res<Option<crate::apidoc::DocInfo>> {
 
 #[tauri::command]
 pub async fn apidoc_clear(eng: Eng<'_>) -> Res<()> {
-    eng.kv_set(crate::apidoc::KV.into(), String::new());
+    crate::apidoc::remove(eng.inner());
     Ok(())
 }
 
-/// Loads an OpenAPI / Swagger / Postman file chosen in the native dialog.
+/// The API files of the project.
+#[tauri::command]
+pub async fn apidoc_files(eng: Eng<'_>) -> Res<Vec<crate::apidoc::Filed>> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apidoc::files(&e)).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn apidoc_use(eng: Eng<'_>, id: String) -> Res<crate::apidoc::DocInfo> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apidoc::use_file(&e, &id)).await.map_err(err)?
+}
+
+/// An API file as text (pasted, or dropped on the page).
+#[tauri::command]
+pub async fn apidoc_open_text(eng: Eng<'_>, name: String, text: String) -> Res<crate::apidoc::DocInfo> {
+    crate::guard!();
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apidoc::store(&e, &name, &name, text)).await.map_err(err)?
+}
+
+/// The endpoints of the API file, with their last answers and issues.
+#[tauri::command]
+pub async fn apitry_view(eng: Eng<'_>, options: crate::apichain::ModelOptions) -> Res<crate::apitry::View> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apitry::view(&e, &options)).await.map_err(err)?
+}
+
+/// Everything about one endpoint: its fields with values to send, its body and its answers.
+#[tauri::command]
+pub async fn apitry_detail(eng: Eng<'_>, key: String, options: crate::apichain::ModelOptions) -> Res<crate::apitry::Detail> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::apitry::detail(&e, &key, &options)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn apitry_send(eng: Eng<'_>, key: String, target: crate::http::Target, request: String, who: String) -> Res<crate::apitry::Tried> {
+    crate::guard!();
+    crate::apitry::send(eng.inner(), &key, &target, &request, &who).await
+}
+
+/// The request with the login it would be sent with, for the other tools.
+#[tauri::command]
+pub async fn apitry_dress(eng: Eng<'_>, target: crate::http::Target, request: String, who: String) -> Res<String> {
+    let w = crate::apisend::who(eng.inner(), &target, &who)?;
+    Ok(String::from_utf8_lossy(&crate::apisend::dress(&http::text_to_message(&request, false, false), &w)).replace("\r\n", "\n"))
+}
+
+/// The login typed on the API page.
+#[tauri::command]
+pub async fn apitry_login(eng: Eng<'_>) -> Res<Vec<crate::apisend::Typed>> {
+    Ok(crate::apisend::typed(eng.inner()))
+}
+
+#[tauri::command]
+pub async fn apitry_login_set(eng: Eng<'_>, parts: Vec<crate::apisend::Typed>) -> Res<()> {
+    let bad = |s: &str| s.contains(['\r', '\n']);
+    if parts.iter().any(|p| p.name.trim().is_empty() || bad(&p.name) || bad(&p.value)) {
+        return Err("A login has a name and no line breaks in it".into());
+    }
+    eng.kv_set(crate::apidoc::login_key(eng.inner()), if parts.is_empty() { String::new() } else { serde_json::to_string(&parts).map_err(err)? });
+    Ok(())
+}
+
+/// Loads an OpenAPI, Swagger, Postman, Insomnia or HAR file chosen in the native dialog.
 #[tauri::command]
 pub async fn apidoc_open(app: AppHandle, eng: Eng<'_>) -> Res<Option<crate::apidoc::DocInfo>> {
     use tauri_plugin_dialog::DialogExt;
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog().file().set_title("Open an API file (OpenAPI, Swagger or Postman)").add_filter("API files", &["json", "yaml", "yml"]).add_filter("All files", &["*"]).blocking_pick_file()
+        app.dialog().file().set_title("Import an API file (OpenAPI, Swagger, Postman, Insomnia or HAR)").add_filter("API files", &["json", "yaml", "yml", "har"]).add_filter("All files", &["*"]).blocking_pick_file()
     })
     .await
     .map_err(err)?;
@@ -224,47 +288,14 @@ pub async fn apidoc_open(app: AppHandle, eng: Eng<'_>) -> Res<Option<crate::apid
 pub async fn apidoc_open_path(eng: Eng<'_>, path: String) -> Res<crate::apidoc::DocInfo> {
     crate::guard!();
     let e = eng.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let p = std::path::Path::new(&path);
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let size = std::fs::metadata(p).map_err(|e| format!("Can't open {name}: {e}"))?.len();
-        if size > 60 * 1024 * 1024 {
-            return Err(format!("{name} is {} MB: too large for an API file", size / 1024 / 1024));
-        }
-        let b = std::fs::read(p).map_err(|e| format!("Can't read {name}: {e}"))?;
-        crate::apidoc::store(&e, &name, &name, String::from_utf8_lossy(&b).into_owned())
-    })
-    .await
-    .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || crate::apitry::import_path(&e, &path)).await.map_err(err)?
 }
 
-/// Downloads an API file (through Belchy's own client; redirects are followed).
+/// Downloads an API file (through Belchy's own client). The address of a documentation page works too.
 #[tauri::command]
 pub async fn apidoc_open_url(eng: Eng<'_>, url: String) -> Res<crate::apidoc::DocInfo> {
     crate::guard!();
-    let mut url = url.trim().to_string();
-    if !url.contains("://") {
-        url = format!("https://{url}");
-    }
-    for _ in 0..5 {
-        let (target, path) = http::parse_absolute(&url).ok_or("Not a valid http(s) address")?;
-        let host = target.origin().split("://").nth(1).unwrap_or("").to_string();
-        let text = format!("GET {} HTTP/1.1\nHost: {host}\nAccept: application/json, application/yaml, */*\n\n", path.split('#').next().unwrap_or("/"));
-        let who = crate::apisend::who(eng.inner(), &target, "latest")?;
-        let raw = crate::apisend::dress(&http::text_to_message(&text, true, true), &who);
-        let ex = crate::client::send(&target, &raw, eng.timeout()).await.map_err(|e| format!("No answer from {}: {e:#}", target.host))?;
-        let (head, body) = crate::apidoc::split(&ex.response);
-        if let (300..=399, Some(l)) = (ex.status, head.get("location")) {
-            url = if l.contains("://") { l.to_string() } else if l.starts_with('/') { format!("{}{l}", target.origin()) } else { format!("{}{}/{l}", target.origin(), path.rsplit_once('/').map(|x| x.0).unwrap_or("")) };
-            continue;
-        }
-        if ex.status != 200 {
-            return Err(format!("{} answered {} instead of the file", target.host, ex.status));
-        }
-        let name = path.split('?').next().unwrap_or("").rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("API file").to_string();
-        return crate::apidoc::store(eng.inner(), &name, &url, String::from_utf8_lossy(&body).into_owned());
-    }
-    Err("Too many redirects".into())
+    crate::apitry::import_url(eng.inner(), &url).await
 }
 
 /// The API file captured in a History entry.
@@ -519,7 +550,9 @@ pub async fn project_delete(eng: Eng<'_>, uri: String, db: String) -> Res<()> {
 
 #[tauri::command]
 pub async fn project_kv_all(eng: Eng<'_>) -> Res<std::collections::HashMap<String, String>> {
-    Ok(eng.kv_all())
+    let mut all = eng.kv_all();
+    all.retain(|k, _| !crate::proofs::private(k) && !crate::testcases::private(k));
+    Ok(all)
 }
 
 #[tauri::command]
@@ -762,6 +795,53 @@ pub async fn intercept_decide(eng: Eng<'_>, iid: u64, action: String, text: Opti
 pub async fn intercept_forward_all(eng: Eng<'_>) -> Res<()> {
     eng.intercept.release_all(&eng.app);
     Ok(())
+}
+
+/// What Intercept stops: the project's rules, in words and with their counters.
+#[tauri::command]
+pub async fn intercept_rules(eng: Eng<'_>) -> Res<crate::stoprules::RulesView> {
+    Ok(eng.intercept.rules().view())
+}
+
+/// Saves the rules with the project. Returns how many held messages they would let pass.
+#[tauri::command]
+pub async fn intercept_rules_set(eng: Eng<'_>, rules: crate::stoprules::Rules) -> Res<usize> {
+    crate::stoprules::validate(&rules)?;
+    eng.kv_set(crate::stoprules::KV.into(), serde_json::to_string(&rules).map_err(err)?);
+    eng.intercept.set_rules(&eng.app, &rules, false);
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || e.held_unmatched().len()).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn intercept_forward_unmatched(eng: Eng<'_>) -> Res<usize> {
+    let e = eng.inner().clone();
+    let ids = tauri::async_runtime::spawn_blocking(move || e.held_unmatched()).await.map_err(err)?;
+    Ok(ids.into_iter().filter(|id| eng.intercept.decide(&eng.app, *id, Decision::Forward(None))).count())
+}
+
+#[derive(Serialize)]
+pub struct RuleTry {
+    /// the rule in words
+    text: String,
+    /// it is about the response
+    response: bool,
+    count: usize,
+    total: usize,
+    last: Vec<(u64, String)>,
+}
+
+/// Reads a rule while it is typed and tries it on the newest requests in History.
+#[tauri::command]
+pub async fn intercept_rule_try(eng: Eng<'_>, filter: String) -> Res<RuleTry> {
+    let f = crate::stoprules::Filter::compile(&filter)?;
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (count, total, last) = e.try_stop_rule(&f, 2000);
+        RuleTry { text: f.text.clone(), response: f.response, count, total, last }
+    })
+    .await
+    .map_err(err)
 }
 
 // ---- repeater ---------------------------------------------------------------
@@ -1020,6 +1100,12 @@ pub async fn transform(op: String, input: String) -> Res<String> {
 #[tauri::command]
 pub async fn diff_text(a: String, b: String) -> Res<DiffResult> {
     Ok(tools::diff(&a, &b))
+}
+
+/// Comparer › field by field.
+#[tauri::command]
+pub async fn compare_fields(items: Vec<crate::fieldcompare::Item>) -> Res<crate::fieldcompare::Compared> {
+    tauri::async_runtime::spawn_blocking(move || crate::fieldcompare::compare(&items)).await.map_err(err)?
 }
 
 // ---- match & replace ----------------------------------------------------------
@@ -1301,6 +1387,140 @@ pub async fn issue_add(eng: Eng<'_>, source: String, name: String, severity: cra
     let resp = response.map(|r| http::text_to_message(&r, false, false));
     eng.checks.add_external(&eng.app, &source, &name, severity, &detail, target, req, resp);
     Ok(())
+}
+
+// ---- findings (what the user has proven) -------------------------------------
+
+#[tauri::command]
+pub async fn finding_list(eng: Eng<'_>) -> Res<Vec<crate::proofs::Finding>> {
+    Ok(crate::proofs::list(eng.inner()))
+}
+
+#[tauri::command]
+pub async fn finding_save(eng: Eng<'_>, req: crate::proofs::Save) -> Res<u64> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::proofs::save(&e, req)).await.map_err(err)?
+}
+
+#[tauri::command]
+pub async fn finding_update(eng: Eng<'_>, ids: Vec<u64>, patch: crate::proofs::Patch) -> Res<()> {
+    crate::proofs::update(eng.inner(), &ids, patch)
+}
+
+#[tauri::command]
+pub async fn finding_delete(eng: Eng<'_>, ids: Vec<u64>) -> Res<()> {
+    crate::proofs::delete(eng.inner(), &ids)
+}
+
+#[tauri::command]
+pub async fn finding_undo(eng: Eng<'_>) -> Res<bool> {
+    crate::proofs::undo(eng.inner())
+}
+
+/// The messages (or the picture) of one proof.
+#[tauri::command]
+pub async fn finding_proof(eng: Eng<'_>, proof: u64) -> Res<Option<crate::proofs::ProofView>> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::proofs::view(&e, proof)).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn finding_proof_update(eng: Eng<'_>, proof: u64, caption: Option<String>, marker: Option<String>) -> Res<()> {
+    crate::proofs::update_proof(eng.inner(), proof, caption, marker)
+}
+
+#[tauri::command]
+pub async fn finding_proof_delete(eng: Eng<'_>, proof: u64) -> Res<()> {
+    crate::proofs::delete_proof(eng.inner(), proof)
+}
+
+/// Sends the saved requests of these findings (or just one of them) again.
+#[tauri::command]
+pub async fn finding_retest(eng: Eng<'_>, ids: Vec<u64>, proof: Option<u64>, who: String) -> Res<u64> {
+    crate::guard!();
+    let list = crate::proofs::plan(eng.inner(), &ids, proof);
+    crate::proofs::check_scope(eng.inner(), &list)?;
+    let e = eng.inner().clone();
+    let id = crate::engine::now_ms();
+    tauri::async_runtime::spawn(async move { crate::proofs::retest(&e, id, list, who).await });
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn finding_report(eng: Eng<'_>, ids: Vec<u64>, hide: bool, full: bool) -> Res<Vec<crate::proofs::ReportFinding>> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::proofs::report(&e, &ids, hide, full)).await.map_err(err)
+}
+
+/// Saves a report where the user says; `images` go into a folder next to it.
+#[tauri::command]
+pub async fn finding_report_save(app: AppHandle, name: String, content: String, images: Vec<(String, String)>) -> Res<Option<String>> {
+    crate::guard!();
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_file_name(name).blocking_save_file())
+        .await
+        .map_err(err)?;
+    let Some(fp) = picked else { return Ok(None) };
+    let path = fp.into_path().map_err(err)?;
+    crate::proofs::write_report(&path, &content, &images)?;
+    Ok(Some(path.display().to_string()))
+}
+
+// ---- test cases (what to try on a feature the user went through) --------------
+
+#[tauri::command]
+pub async fn cases_list(eng: Eng<'_>) -> Res<Vec<crate::testcases::Set>> {
+    Ok(crate::testcases::list(eng.inner()))
+}
+
+/// Which of these History rows belong to the feature, and why the others don't.
+#[tauri::command]
+pub async fn cases_pick(eng: Eng<'_>, ids: Vec<u64>) -> Res<Vec<crate::testcases::Pick>> {
+    let e = eng.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || crate::testcases::pick(&e, &ids)).await.map_err(err)
+}
+
+/// Asks the model for test cases on these requests. Returns the id of the new set.
+#[tauri::command]
+pub async fn cases_make(eng: Eng<'_>, run: u64, name: String, hint: String, ids: Vec<u64>) -> Res<u64> {
+    crate::guard!(strong);
+    crate::license::require(crate::license::Feature::Assistant)?;
+    crate::testcases::make(eng.inner(), run, name, hint, ids).await
+}
+
+#[tauri::command]
+pub async fn cases_more(eng: Eng<'_>, run: u64, set: u64, wish: String) -> Res<usize> {
+    crate::guard!(strong);
+    crate::license::require(crate::license::Feature::Assistant)?;
+    crate::testcases::more(eng.inner(), run, set, wish).await
+}
+
+#[tauri::command]
+pub async fn cases_stop(run: u64) -> Res<()> {
+    crate::testcases::stop(run);
+    Ok(())
+}
+
+/// One request of a test case with its edits made, ready to send.
+#[tauri::command]
+pub async fn cases_ready(eng: Eng<'_>, set: u64, case: u64, n: usize, account: Option<String>) -> Res<crate::testcases::Ready> {
+    crate::testcases::ready(eng.inner(), set, case, n, account.as_deref())
+}
+
+#[tauri::command]
+pub async fn cases_update(eng: Eng<'_>, set: u64, cases: Vec<u64>, patch: crate::testcases::Patch) -> Res<()> {
+    crate::testcases::update(eng.inner(), set, &cases, patch)
+}
+
+/// Deletes these cases, or the whole set when none are named.
+#[tauri::command]
+pub async fn cases_delete(eng: Eng<'_>, set: u64, cases: Vec<u64>) -> Res<()> {
+    crate::testcases::delete(eng.inner(), set, &cases)
+}
+
+#[tauri::command]
+pub async fn cases_undo(eng: Eng<'_>) -> Res<bool> {
+    crate::testcases::undo(eng.inner())
 }
 
 // ---- organizer (request shelf) ----------------------------------------------

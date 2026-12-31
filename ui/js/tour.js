@@ -8,6 +8,7 @@ import { invoke } from './api.js';
 import { state } from './store.js';
 import { h, save, toast } from './util.js';
 import { iconEl, icon } from './icons.js';
+import { swapRules } from './stoprules.js';
 import { saveSettings, setIntercept, sendRequestToRepeater, getEntry } from './actions.js';
 
 const STAGES = [['proxy', 'Proxy'], ['cert', 'Certificate'], ['browser', 'Browser'], ['scope', 'Scope'], ['intercept', 'Intercept'], ['change', 'Change'], ['send', 'Send']];
@@ -120,6 +121,8 @@ const steps = [
     target: () => $('#intercept-toggle'),
     done: () => state.intercept,
     ok: () => 'The next request will stop here',
+    // the project may have rules that would let the practice request pass: they are back afterwards
+    enter: async () => { if (!run.rules && (state.stopRules.only || state.stopRules.list.length)) run.rules = await swapRules({ only: false, list: [] }); },
     leave: () => cfg.show('intercept'),
   },
   {
@@ -318,6 +321,7 @@ async function stop({ clean = true } = {}) {
     for (const q of state.queue) if (q.host === r.host && q.port === r.port) invoke('intercept_decide', { iid: q.iid, action: 'forward', text: null }).catch(() => {});
     toast('Guide closed. It starts again from Help or Ctrl+K.', 'info', 3500);
   }
+  if (r.rules) await swapRules(r.rules);
   if (r.addedScope) await saveSettings((s) => ({ scope: s.scope.filter((x) => x.trim() !== r.host) }));
   if (clean && r.port) {
     const ids = state.rows.filter((x) => x.host === r.host && x.port === r.port).map((x) => x.id);

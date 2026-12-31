@@ -1,4 +1,4 @@
-// API spec ▸ Learn an endpoint: sends an almost empty request, reads the error, adds the field it
+// API ▸ Learn an endpoint: sends an almost empty request, reads the error, adds the field it
 // asks for and repeats until the request is accepted (backend: apiteach.rs).
 import { h, toast, split, esc, contextMenu, copyText, statusClass, confirmDialog, toggleSwitch, parseUrlTarget, originOf, hostLabel, toEditorText } from './util.js';
 import * as es from './emptystate.js';

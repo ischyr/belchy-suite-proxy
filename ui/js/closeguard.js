@@ -9,10 +9,10 @@ import { featureOn } from './edition.js';
 /** Project data keys (kv) → what a person calls them. */
 export const PART_LABEL = {
   repeater: 'Repeater tabs', intruder: 'Intruder', fuzzer: 'Fuzzer', macros: 'Macros', assistant: 'Assistant chats',
-  oauth: 'OAuth', organizer: 'Organizer', scope: 'scope', match_replace: 'Match & Replace', authz: 'Access control',
+  oauth: 'OAuth', organizer: 'Organizer', findings: 'Findings', testcases: 'Test cases', scope: 'scope', match_replace: 'Match & Replace', authz: 'Access control',
   authmatrix: 'Auth matrix', 'authmatrix.allowed': 'Auth matrix', 'coverage.marks': 'coverage', 'coverage.touch': 'coverage',
   jsrecon: 'JS recon', checklist: 'checklist', 'idor.state': 'IDOR watch', 'idor.cfg': 'IDOR watch', 'autopilot.runs': 'Autopilot runs',
-  soap: 'SOAP projects', oob: 'OOB settings', ratelimit: 'Rate limit', cors: 'CORS',
+  soap: 'SOAP projects', oob: 'OOB settings', 'intercept.rules': 'Intercept rules', ratelimit: 'Rate limit', cors: 'CORS',
 };
 const HIDDEN = new Set(['ai.usage', 'ai.cache']);
 

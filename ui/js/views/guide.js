@@ -13,7 +13,7 @@ const TOOL_LABEL = {
   repeater: 'Repeater', intruder: 'Intruder', fuzzer: 'Fuzzer', cors: 'CORS tester', jwt: 'JWT editor',
   oauth: 'OAuth analyzer', xxe: 'XXE tester', upload: 'Upload tester', headers: 'Security headers',
   authmatrix: 'Auth matrix', authz: 'Access control', idor: 'IDOR hunter', ratelimit: 'Rate limit',
-  params: 'Param discovery', bypasser: '403 bypass', jsrecon: 'JS analyzer', apispec: 'API spec',
+  params: 'Param discovery', bypasser: '403 bypass', jsrecon: 'JS analyzer', apispec: 'API',
   nuclei: 'Nuclei', soap: 'SOAP/XML', comparer: 'Comparer', decoder: 'Decoder', checks: 'Checks',
   scanning: 'Scanning', macros: 'Macros',
 };

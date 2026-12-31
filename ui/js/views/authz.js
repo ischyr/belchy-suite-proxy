@@ -184,8 +184,8 @@ export function init(root) {
   identSeg = h('div', { class: 'seg' }, ['original', 'low', 'unauth'].map((id) =>
     h('button', { 'data-id': id, onclick: () => { identity = id; renderIdentity(); } }, id === 'original' ? 'Original' : id === 'low' ? 'Another user' : 'Unauthenticated')));
   detailMeta = h('span', { class: 'av-detail-meta' });
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'authz-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'authz-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
+  reqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'authz-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'authz-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, request: () => reqPane.text(), target: () => (table.selected() ? hostTarget(table.selected()) : null) }) });
   const detail = h('div', { class: 'card av-detail' },
     h('div', { class: 'card-head' }, identSeg, detailMeta),
     split([reqPane.el, respPane.el], { dir: 'h', key: 'authz-msg' }));

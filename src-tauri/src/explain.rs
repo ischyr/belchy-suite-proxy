@@ -117,7 +117,7 @@ fn jwt_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.)[A-Za-z0-9_-]{8,}").expect("jwt"))
 }
 
-struct Hider(Vec<String>);
+pub(crate) struct Hider(Vec<String>);
 
 impl Hider {
     fn new(b: &Block) -> Self {
@@ -126,13 +126,26 @@ impl Hider {
         if let Some(r) = &b.request {
             secrets_in(r, &mut v);
         }
+        Self::sorted(v)
+    }
+
+    /// Knows the session values of all these messages: one set by an answer is hidden in the next request.
+    pub(crate) fn of<'a>(messages: impl Iterator<Item = &'a str>) -> Self {
+        let mut v = Vec::new();
+        for m in messages {
+            secrets_in(m, &mut v);
+        }
+        Self::sorted(v)
+    }
+
+    fn sorted(mut v: Vec<String>) -> Self {
         // the longest first, so a value inside another one doesn't leave a half
         v.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         v.dedup();
         Self(v)
     }
 
-    fn hide(&self, text: &str) -> String {
+    pub(crate) fn hide(&self, text: &str) -> String {
         let mut out = text.to_string();
         for s in &self.0 {
             if out.contains(s.as_str()) {
@@ -274,7 +287,7 @@ fn condense(body: &str) -> String {
 }
 
 /// The whole message, shortened. Returns (text, cut).
-fn whole(message: &str, max: usize) -> (String, bool) {
+pub(crate) fn whole(message: &str, max: usize) -> (String, bool) {
     let head = head_of(message);
     let body = message[head.len()..].trim_start_matches(['\r', '\n']);
     let (h, c1) = trim_middle(head, max / 2);

@@ -715,8 +715,8 @@ export function init(el) {
     onSelect: showReq,
     onContext: reqMenu,
   });
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select a request or a match', storeKey: 'nu-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => hitTarget }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a request or a match', storeKey: 'nu-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', target: () => hitTarget }) });
+  reqPane = createMessagePane({ title: 'Request', empty: 'Select a request or a match', storeKey: 'nu-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: () => hitTarget }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a request or a match', storeKey: 'nu-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, target: () => hitTarget }) });
   reqTable.link(reqPane, respPane);
   matchBadge = h('span', { class: 'seg-badge' }, '0');
   reqBadge = h('span', { class: 'seg-badge' }, '0');

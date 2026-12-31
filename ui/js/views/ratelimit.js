@@ -233,8 +233,8 @@ export function init(root) {
     empty: () => (running ? es.busy() : es.idle('Not started yet', 'Press Run test. Every request it sends is listed here.', 'gauge')),
     onSelect: (r) => showRow(r),
   });
-  sentPane = createMessagePane({ title: 'Request sent', empty: 'Select a result', storeKey: 'rl-sent', menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', target: () => target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'rl-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => sentPane.text(), target: () => target }) });
+  sentPane = createMessagePane({ title: 'Request sent', empty: 'Select a result', storeKey: 'rl-sent', menu: (e) => viewerMenu(e, { pane: sentPane, kind: 'request', pair: () => respPane, target: () => target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'rl-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => sentPane, request: () => sentPane.text(), target: () => target }) });
 
   table.link(sentPane, respPane);
   const results = h('div', { class: 'card rl-results' }, verdictEl, timelineEl, h('div', { class: 'rl-table' }, table.el));

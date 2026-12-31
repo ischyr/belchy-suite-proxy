@@ -1389,6 +1389,15 @@ impl Checks {
         self.found.lock().flat()
     }
 
+    /// Every address of every issue: (URL, severity, method when the exchange was kept).
+    pub fn issue_urls(&self, host: &str) -> Vec<(String, Severity, Option<String>, Option<u64>)> {
+        let f = self.found.lock();
+        f.flat().into_iter().filter(|i| i.host == host || i.target.host == host).map(|i| {
+            let m = f.get(i.id).and_then(|x| x.2).map(|e| crate::http::request_line_parts(&e.0).0).filter(|m| !m.is_empty());
+            (i.url, i.severity, m, i.entry_id)
+        }).collect()
+    }
+
     /// The addresses of an issue.
     pub fn issue_places(&self, row: u64) -> Vec<PlaceRow> {
         self.found.lock().places(row)

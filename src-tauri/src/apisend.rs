@@ -23,6 +23,37 @@ pub enum Who {
     Latest(Vec<String>),
     /// a test account's session
     Account(Vec<String>),
+    /// the login typed on the API page
+    Typed(Vec<Typed>),
+}
+
+
+/// One part of a typed login: ("header", "authorization", "Bearer …"), ("query", "api_key", "…"),
+/// ("cookie", "sid", "…").
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Typed {
+    pub loc: String,
+    pub name: String,
+    pub value: String,
+}
+
+pub fn typed(eng: &Engine) -> Vec<Typed> {
+    eng.kv_get(&crate::apidoc::login_key(eng)).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Adds or replaces a query parameter in the request line.
+fn set_query(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
+    let end = raw.iter().position(|b| *b == b'\r' || *b == b'\n').unwrap_or(raw.len());
+    let line = String::from_utf8_lossy(&raw[..end]).into_owned();
+    let mut it: Vec<String> = line.splitn(3, ' ').map(str::to_string).collect();
+    let Some(u) = it.get_mut(1) else { return raw.to_vec() };
+    let (p, q) = u.split_once('?').unwrap_or((u.as_str(), ""));
+    let mut q: Vec<String> = q.split('&').filter(|x| !x.is_empty() && !crate::params::pct_decode(x.split('=').next().unwrap_or("")).eq_ignore_ascii_case(name)).map(str::to_string).collect();
+    if !value.is_empty() {
+        q.push(format!("{}={}", crate::tools::url_encode(name, false), crate::tools::url_encode(value, false)));
+    }
+    *u = if q.is_empty() { p.to_string() } else { format!("{p}?{}", q.join("&")) };
+    [it.join(" ").as_bytes(), &raw[end..]].concat()
 }
 
 const LOGIN_HEADERS: &[&str] = &["cookie", "authorization", "x-api-key", "api-key", "apikey", "x-auth-token", "x-access-token"];
@@ -32,6 +63,10 @@ pub fn who(eng: &Engine, target: &Target, who: &str) -> Result<Who, String> {
     Ok(match who {
         "" | "asis" => Who::AsIs,
         "none" => Who::Nobody,
+        "typed" => match typed(eng) {
+            l if l.is_empty() => return Err("No login was typed yet: choose “Type a login…” on the API page".into()),
+            l => Who::Typed(l.into_iter().map(|t| Typed { value: crate::vault::expand(&t.value), ..t }).collect()),
+        },
         "latest" => Who::Latest(crate::jsrecon::session_headers(eng, target).into_iter().map(|(k, v)| format!("{k}: {v}")).collect()),
         id => {
             let a = crate::vault::global().and_then(|v| v.get(id)).ok_or("This test account no longer exists, or the vault is locked")?;
@@ -62,6 +97,20 @@ pub fn dress(raw: &[u8], who: &Who) -> Vec<u8> {
         Who::Latest(l) => {
             let add: Vec<String> = l.iter().filter(|h| !has(raw, h.split(':').next().unwrap_or(""))).cloned().collect();
             crate::authz::set_headers(raw, &add)
+        }
+        Who::Typed(l) => {
+            let mut names: Vec<String> = LOGIN_HEADERS.iter().map(|s| s.to_string()).collect();
+            names.extend(l.iter().filter(|t| t.loc == "header").map(|t| t.name.to_ascii_lowercase()));
+            let mut raw = crate::authmatrix::strip_headers(raw, &names);
+            let mut add: Vec<String> = l.iter().filter(|t| t.loc == "header").map(|t| format!("{}: {}", t.name, t.value)).collect();
+            let c: Vec<String> = l.iter().filter(|t| t.loc == "cookie").map(|t| format!("{}={}", t.name, t.value)).collect();
+            if !c.is_empty() {
+                add.push(format!("Cookie: {}", c.join("; ")));
+            }
+            for t in l.iter().filter(|t| t.loc == "query") {
+                raw = set_query(&raw, &t.name, &t.value);
+            }
+            crate::authz::set_headers(&raw, &add)
         }
         Who::Account(l) => {
             let bare = crate::authmatrix::strip_headers(raw, &LOGIN_HEADERS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
@@ -98,9 +147,13 @@ pub fn is_probe(comment: &str) -> bool {
 }
 
 pub async fn send(eng: &Engine, target: &Target, text: &str, who: &Who, comment: &str) -> Result<Got, String> {
-    crate::throttle::wait(&target.host).await;
     let raw = http::text_to_message(&crate::vault::expand(text), true, true);
-    let raw = dress(&raw, who);
+    send_raw(eng, target, dress(&raw, who), comment).await.map(|(got, _)| got)
+}
+
+/// Sends these bytes as they are. Also returns the response as it came.
+pub async fn send_raw(eng: &Engine, target: &Target, raw: Vec<u8>, comment: &str) -> Result<(Got, Vec<u8>), String> {
+    crate::throttle::wait(&target.host).await;
     let entry = eng.add_entry(target.clone(), raw.clone());
     let c = comment.to_string();
     eng.update_ref(entry, move |e| {
@@ -120,14 +173,14 @@ pub async fn send(eng: &Engine, target: &Target, text: &str, who: &Who, comment:
         Ok(ex) => {
             let ms = ex.duration.as_millis() as u64;
             let (head, body) = crate::apidoc::split(&ex.response);
-            let (status, resp) = (ex.status, ex.response);
+            let (status, resp) = (ex.status, ex.response.clone());
             eng.update_ref(entry, move |e| {
                 e.response = Some(resp);
                 e.status = Some(status);
                 e.duration_ms = Some(ms);
                 e.state = EntryState::Done;
             });
-            Ok(Got { status, entry: entry.id, at: entry, ms, head, body })
+            Ok((Got { status, entry: entry.id, at: entry, ms, head, body }, ex.response))
         }
     }
 }
@@ -147,5 +200,10 @@ mod tests {
         // an account replaces all of it
         let a = t(Who::Account(vec!["Authorization: Bearer bob".into()]));
         assert!(!a.contains("s=old") && a.contains("Bearer bob"));
+        // a typed one goes where the document wants it
+        let one = |l: &str, n: &str, v: &str| Typed { loc: l.into(), name: n.into(), value: v.into() };
+        let y = t(Who::Typed(vec![one("query", "Key", "a b"), one("header", "X", "2"), one("cookie", "sid", "9")]));
+        assert!(y.starts_with("GET /?Key=a%20b HTTP/1.1") && y.contains("X: 2") && !y.contains("X: 1") && y.contains("Cookie: sid=9") && y.ends_with("\r\n\r\nbody"), "{y}");
+        assert_eq!(set_query(b"GET /a?key=1&b=2 HTTP/1.1\r\n", "Key", "3"), b"GET /a?b=2&Key=3 HTTP/1.1\r\n");
     }
 }

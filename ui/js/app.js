@@ -10,6 +10,7 @@ import { initTour, startTour } from './tour.js';
 import { chooseProject, colorOf, editProject } from './project.js';
 import { loadProjectStore, flushProjectStore, pstoreStartup } from './pstore.js';
 import { initCloseGuard } from './closeguard.js';
+import { hostsInRules } from './privacyrules.js';
 import { initPrivacy, setPrivacy, privacyOn } from './privacy.js';
 import { vaultAccounts } from './vault.js';
 import { initTitlebar, setTitlebarTitle } from './titlebar.js';
@@ -22,6 +23,7 @@ import * as smuggle from './views/smuggle.js';
 import * as cache from './views/cache.js';
 import * as history from './views/history.js';
 import * as intercept from './views/intercept.js';
+import { stopsOnlyMatches, setOnlyMatches, waitingFor } from './stoprules.js';
 import * as repeater from './views/repeater.js';
 import * as minimize from './views/minimize.js';
 import * as intruder from './views/intruder.js';
@@ -35,6 +37,9 @@ import * as bypasser from './views/bypasser.js';
 import * as jsrecon from './views/jsrecon.js';
 import * as cves from './views/cves.js';
 import * as untouched from './views/untouched.js';
+import * as findings from './views/findings.js';
+import * as testcases from './views/testcases.js';
+import { initCaseMaker, startRecording, stopRecording, recording } from './casemaker.js';
 import * as oauth from './views/oauth.js';
 import * as cors from './views/cors.js';
 import * as assistant from './views/assistant.js';
@@ -68,6 +73,7 @@ import { initCustomActions } from './customactions.js';
 import { initCaptcha } from './captcha.js';
 import * as decoder from './views/decoder.js';
 import * as comparer from './views/comparer.js';
+import { compareResults } from './comparewith.js';
 import * as scope from './views/scope.js';
 import * as guide from './views/guide.js';
 import * as settings from './views/settings.js';
@@ -79,6 +85,7 @@ import { initFloatBar, setFloatBar, floatBarOpen } from './floatctl.js';
 import { initAiGate } from './aigate.js';
 import { stepTextSize, setTextSize, NORMAL } from './textsize.js';
 import { initExplainKey, explainFocused } from './explainblock.js';
+import { saveFinding } from './findingsave.js';
 import { explainBlock, reopenExplain, explainCount } from './explain.js';
 import { openPayloadHelp } from './payloadhelp.js';
 import { initJobs, toggleJobs, stopAll as stopAllJobs, summary as jobSummary } from './jobs.js';
@@ -87,9 +94,9 @@ import { initSidebar, onPage, flashTarget, sidebarActions, customize as customiz
 
 // order = tool dock order (first ten also map to Alt+1 … Alt+9, Alt+0)
 // jwt/organizer are appended last so they don't shift the Alt+N shortcuts (keyed on insertion order)
-const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros, checks, authz, decoder, comparer, extensions, scope, settings, jwt, organizer, dashboard, wordlists, bypasser, jsrecon, oauth, cors, assistant, params, ratelimit, checklist, nuclei, accounts, soap, xxe, upload, headers, authmatrix, apispec, coverage, help, idor, autopilot, aiscan, scanning, guide, files, graph, tokenjar, smuggle, cache, minimize, ask, cves, untouched };
+const VIEWS = { history, sitemap, intercept, repeater, intruder, fuzzer, macros, checks, authz, decoder, comparer, extensions, scope, settings, jwt, organizer, dashboard, wordlists, bypasser, jsrecon, oauth, cors, assistant, params, ratelimit, checklist, nuclei, accounts, soap, xxe, upload, headers, authmatrix, apispec, coverage, help, idor, autopilot, aiscan, scanning, guide, files, graph, tokenjar, smuggle, cache, minimize, ask, cves, untouched, findings, testcases };
 // tools that only some editions include (license.rs › Feature)
-const VIEW_FEATURE = { nuclei: 'nuclei', assistant: 'assistant', authmatrix: 'auth_matrix', idor: 'auth_matrix', autopilot: 'assistant', aiscan: 'assistant', ask: 'assistant', cves: 'assistant' };
+const VIEW_FEATURE = { nuclei: 'nuclei', assistant: 'assistant', authmatrix: 'auth_matrix', idor: 'auth_matrix', autopilot: 'assistant', aiscan: 'assistant', ask: 'assistant', cves: 'assistant', testcases: 'assistant' };
 const locked = new Set();
 // (the Help page lists pages by these titles; handed over below, before any page is built)
 const TITLES = {
@@ -104,7 +111,7 @@ const TITLES = {
   checks: ['Checks & Issues', 'Built-in and custom security tests, and what they found'],
   authz: ['Access Control', 'Replay traffic as other users to find broken access control'],
   decoder: ['Decoder', 'Encode, decode and hash data in chained steps'],
-  comparer: ['Comparer', 'Line-by-line diff of two requests or responses'],
+  comparer: ['Comparer', 'Two items line by line, or up to 20 field by field'],
   extensions: ['Extensions', 'Install and write sandboxed JavaScript extensions'],
   scope: ['Scope', 'Which hosts belong to this engagement'],
   graph: ['Exploration graph', 'The whole engagement as one live map: assets, facts, hypotheses and proven vulns, with attack-path and enumeration planners'],
@@ -130,7 +137,7 @@ const TITLES = {
   xxe: ['XXE workbench', 'Analyse the XML a request carries and build, send and inspect XXE payloads — including the text of a generated PDF'],
   help: ['Help', 'What every tool does, how to use it, and the keyboard shortcuts — searchable'],
   coverage: ['Coverage map', 'Every endpoint and what was tested on it: status per endpoint, coverage per host, ready for the report'],
-  apispec: ['API spec', 'Compare the client’s API file with the traffic, crawl for more, find missing methods, call endpoints in order'],
+  apispec: ['API', 'Import an OpenAPI, Swagger or Postman file, try and test its endpoints, compare it with the traffic, crawl for more'],
   scanning: ['Scanning', 'Discovery: every web service in address ranges, and every URL of a web app (crawler + web archives)'],
   idor: ['IDOR watch', 'Passive IDOR detection: one test account receiving or asking for another account’s data, found in their own traffic'],
   autopilot: ['Autopilot', 'An AI agent works one parameter like you would in Repeater, within a budget and safe mode, and proves what it finds'],
@@ -139,6 +146,8 @@ const TITLES = {
   authmatrix: ['Auth matrix', 'Replay the in-scope history as every test account (and anonymously) and see who reaches what'],
   accounts: ['Test accounts', 'Encrypted test identities with a built-in 2FA authenticator: use them in any request as {{vault:…}} / {{totp:…}}'],
   untouched: ['Never touched', 'Links, buttons and forms on the pages you visited that were never opened or sent'],
+  findings: ['Findings', 'What you have proven, with the requests that prove it: write it up, send it again, make the report'],
+  testcases: ['Test cases', 'Use a feature normally, and the AI lists what to try on it, with every request ready in Repeater'],
   cves: ['Known CVEs', 'Versions seen in traffic, matched against an offline CVE list and reviewed by AI'],
   nuclei: ['Nuclei templates', 'Run community or custom Nuclei HTTP templates natively against your targets'],
   params: ['Parameters', 'Every input seen in your traffic, with types, values, endpoints and what makes it interesting'],
@@ -188,13 +197,15 @@ function renderProxyPill() {
 function renderIntercept() {
   const t = document.getElementById('intercept-toggle');
   t.classList.toggle('on', state.intercept);
-  document.getElementById('intercept-state').textContent = state.intercept ? 'On' : 'Off';
+  const rules = state.intercept && stopsOnlyMatches();
+  document.getElementById('intercept-state').textContent = state.intercept ? (rules ? 'Rules' : 'On') : 'Off';
+  t.title = `Toggle interception (Ctrl+Shift+I)${rules ? `\nStops only: ${waitingFor()}` : ''}`;
   const badge = document.getElementById('intercept-badge');
   badge.hidden = !state.queue.length;
   badge.textContent = state.queue.length;
   const sb = document.getElementById('sb-intercept');
   sb.classList.toggle('on', state.intercept);
-  sb.textContent = state.intercept ? `Intercepting · ${state.queue.length} held` : 'Intercept off';
+  sb.textContent = state.intercept ? `Intercepting${rules ? ' by rules' : ''} · ${state.queue.length} held` : 'Intercept off';
 }
 
 const renderRequestCount = throttle(() => {
@@ -269,6 +280,7 @@ function paletteActions() {
   return [
     { id: 'act:intercept', label: state.intercept ? 'Turn intercept off' : 'Turn intercept on', hint: 'Ctrl+Shift+I', ic: 'intercept', keywords: 'toggle intercept hold pause', action: () => setIntercept(!state.intercept) },
     { id: 'act:intercept-resp', label: state.interceptResponses ? 'Stop intercepting responses' : 'Intercept responses too', ic: 'intercept', keywords: 'responses too both directions', action: () => setIntercept(state.intercept, !state.interceptResponses) },
+    { id: 'act:intercept-rules', label: stopsOnlyMatches() ? 'Intercept: stop everything' : 'Intercept: stop only what matches the rules', ic: 'intercept', keywords: 'rule breakpoint wait condition filter hold only when', action: () => { setOnlyMatches(!stopsOnlyMatches()); show('intercept'); } },
     { id: 'act:passive', label: passiveOn ? 'Turn passive checks off' : 'Turn passive checks on', ic: 'shieldcheck', keywords: 'toggle passive scanner checks', action: () => saveSettings({ passive_checks: !passiveOn }) },
     { id: 'act:issues', label: 'Show issues', ic: 'alert', keywords: 'findings vulnerabilities checks', action: () => go('checks', 'show-issues') },
     { id: 'act:scanlog', label: 'Show scan log', ic: 'history', keywords: 'active scan requests checks', action: () => go('checks', 'show-scanlog') },
@@ -276,6 +288,7 @@ function paletteActions() {
     ...(featureOn('assistant') ? [
       { id: 'act:explain', label: 'Explain the selected text', hint: 'Alt+E', ic: 'spark', keywords: 'ai what does this mean error stack trace technology block response next', action: () => setTimeout(() => { if (!explainFocused()) toast('Open a request or response first, then select the text to explain', 'info', 3000); }, 0) },
       { id: 'act:payload-helper', label: 'Payload helper…', ic: 'spark', keywords: 'ai filter waf bypass generate payloads escape blocked length xss sqli', action: () => setTimeout(() => openPayloadHelp(), 0) },
+      { id: 'act:record', label: recording() ? 'Stop recording and write test cases' : 'Record a feature for test cases', ic: recording() ? 'stop' : 'play', keywords: 'ai test cases business logic turn my clicks into what to try recording start stop', action: () => setTimeout(() => (recording() ? stopRecording() : startRecording()), 0) },
       ...(explainCount() ? [{ id: 'act:explain-last', label: 'Show the last explanations', ic: 'spark', keywords: 'ai explain reopen panel', action: reopenExplain }] : []),
     ] : []),
     { id: 'act:text-larger', label: 'Larger text in requests and responses', hint: 'Ctrl + wheel', keywords: 'zoom font size bigger increase', action: () => stepTextSize(1, { tip: document.getElementById('views') || document.body }) },
@@ -379,7 +392,7 @@ async function init() {
     const p = state.project || {};
     return {
       rows: state.rows,
-      hosts: [...(state.settings?.scope || []), ...state.queue.map((q) => q.host)],
+      hosts: [...(state.settings?.scope || []), ...state.queue.map((q) => q.host), ...hostsInRules(state.stopRules.list)],
       names: [p.kind === 'mongo' ? p.name : '', p.client, p.db, ...vaultAccounts().flatMap((a) => [a.label, a.username, a.email])],
     };
   });
@@ -419,6 +432,14 @@ async function init() {
     }
   } catch (e) {
     toast('Backend not reachable: ' + e, 'error', 10000);
+  }
+  // a file dropped where no page takes it would open in place of the app
+  for (const t of ['dragover', 'drop']) {
+    addEventListener(t, (e) => {
+      if (e.defaultPrevented || !e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'none';
+    });
   }
   await loadProjectStore();
   // the pages' startup defaults are not project data (see pstore.js); their debounced saves land within ~0.5 s
@@ -481,6 +502,11 @@ async function init() {
     renderIntercept();
     emit('intercept-state');
   });
+  await listen('intercept:rules', (r) => {
+    state.stopRules = r;
+    renderIntercept();
+    emit('intercept-rules');
+  });
   await listen('intruder:progress', (p) => emit('intruder-progress', p));
   await initCaptcha();
   await listen('project:label', (p) => { state.project = p; renderProjectChip(); });
@@ -497,9 +523,11 @@ async function init() {
     if (p.kind === 'repeater') sendRequestToRepeater(p.target, p.text, p.name);
     else if (p.kind === 'intruder') sendRequestToIntruder(p.target, p.text);
     else if (p.kind === 'comparer') sendTextToComparer(p.text, p.label);
+    else if (p.kind === 'compare') compareResults(p);
     else if (p.kind === 'decoder') sendToDecoder(p.text);
     else if (p.kind === 'macros') sendRequestToMacros(p.target, p.text, p.name);
     else if (p.kind === 'fuzzer') sendRequestToFuzzer(p.target, p.text);
+    else if (p.kind === 'finding') saveFinding(p.sources);
     else if (p.kind === 'explain') explainBlock(p.block);
     // (the attack window keeps the focus, like Burp)
   });
@@ -513,6 +541,9 @@ async function init() {
   try {
     upsertRows(await invoke('history_list'));
     state.queue = await invoke('intercept_list');
+    state.stopRules = await invoke('intercept_rules');
+    renderIntercept();
+    emit('intercept-rules');
     emit('history', []);
     emit('intercept');
   } catch (e) {
@@ -549,6 +580,7 @@ async function init() {
   initAiGate();
   initExplainKey(() => toast('Open a request or response first, then select the text to explain', 'info', 3000));
   initJobs().catch(() => {});
+  initCaseMaker();
   on('sidebar:customize', customizeSidebar);
   // "AI privacy…" from the status bar, the palette, the preview or the Ask page: Assistant › AI privacy
   on('ai-privacy:open', () => {

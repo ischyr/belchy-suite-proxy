@@ -240,7 +240,7 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | --- | --- |
 | **Dashboard** | Traffic, findings by severity, attack surface, testing coverage and running jobs. Live audit queues new in-scope requests for the checks. |
 | **HTTP History** | Every request and response, filterable by text, scope, status and static assets. Pretty, Raw, Hex and Render views (live or sandboxed); gzip, deflate, brotli and chunked bodies are decoded. Select several rows with Ctrl or Shift to send, highlight, comment on, pin or delete them together. Import Burp XML and HAR. |
-| **Intercept** | Hold requests (and responses), edit them, Forward or Drop. Content-Length is fixed for you. Match & Replace rewrites traffic on the fly. |
+| **Intercept** | Hold requests (and responses), edit them, Forward or Drop. Content-Length is fixed for you. **Only what matches** lets you browse normally until the right one arrives: rules such as `method:POST path:/checkout body:price`, in the words of the History filter and tried on your History as you type, plus “never stop” rules for noise. Match & Replace rewrites traffic on the fly. |
 | **Never touched** | Every link, button and form on the pages you visited that was never opened or sent: admin links, commented-out and hidden elements, unused form buttons. Rows leave the list as you use them. |
 | **Sitemap / Scope** | Host and path tree, with include/exclude globs such as `*.example.com` and `!cdn.example.com`. |
 | **Parameters** | Every input seen in your traffic, with types, values, endpoints and what makes it interesting. **Discover** looks for hidden parameters in one request, or in every request you captured. |
@@ -257,7 +257,7 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | **Bypasser** | Path and header tricks to get past a 401 / 403. |
 | **JWT Editor** | Every token seen in traffic with its weaknesses. Decode, edit and re-sign, guess weak secrets, and send forged copies to see which ones the server accepts. |
 | **OAuth / OIDC** | Walk through a login step by step (PKCE, code, tokens), and test how the login server checks the return address, state, scopes and PKCE. |
-| **API spec** | Builds an OpenAPI document from the traffic. Compares the client's OpenAPI, Swagger or Postman file with it: endpoints never called, endpoints not documented, answers that differ, and endpoints that work without the login. Calls endpoints in the right order with fresh IDs, and learns what an undocumented endpoint needs from its error messages. **Crawl** follows IDs and links in the answers to endpoints nobody opened, sending only GET. **Missing squares** sets every resource against GET, POST, PUT, PATCH and DELETE, and checks the empty ones without changing any data. |
+| **API** | **Endpoints** imports an OpenAPI, Swagger, Postman, Insomnia or HAR file, also from the address of a Swagger page, and lists its endpoints with their fields filled in. Send them one by one or all in the right order, see where the answer differs from the file, and test them without a login, with the active checks or with the Auth matrix. Builds an OpenAPI document from the traffic. Compares the client's OpenAPI, Swagger or Postman file with it: endpoints never called, endpoints not documented, answers that differ, and endpoints that work without the login. Calls endpoints in the right order with fresh IDs, and learns what an undocumented endpoint needs from its error messages. **Crawl** follows IDs and links in the answers to endpoints nobody opened, sending only GET. **Missing squares** sets every resource against GET, POST, PUT, PATCH and DELETE, and checks the empty ones without changing any data. |
 | **Client certificates** | Smartcards, USB tokens (Windows store or PKCS#11), `.p12` and PEM files. Checks whether a site asks for a certificate and whether it accepts yours. |
 | **SOAP workbench** | WSDL projects with generated requests, WS-Security, client certificates, SOAP probes and test cases. |
 | **Test accounts** | Encrypted identities with a built-in 2FA authenticator, usable in any request as `{{vault:…}}` / `{{totp:…}}`. |
@@ -271,9 +271,11 @@ CA files and settings live in `%APPDATA%\com.belchy.proxy\` (Windows) or `~/.loc
 | **Nuclei** | Native runner for community or custom Nuclei HTTP templates; matches become issues. |
 | **Access control** | Replays traffic as other users to find broken access control. |
 | **CORS / Rate limit** | Origin-reflection matrix with classified results; does an endpoint limit repeated requests, and can the limit be bypassed? |
+| **Test cases** | Record a feature while you use it normally: the AI lists what to try on it (access, other users' data, skipped and repeated steps, values, injection), each with its request already edited and ready in Repeater. |
+| **Findings** | What you confirmed yourself, with the requests and responses that prove it: right-click › Save as finding on any page, add screenshots, write it up, send the requests again to see whether the problem is still there, and make an HTML or Markdown report with cookies and tokens hidden. |
 | **Testing checklist** | OWASP WSTG and Top 10 for the project; tick what you tested. |
 
-**Utilities:** Decoder (chained encodings and hashes), Comparer (line and word diff), Organizer (parked requests with notes), Wordlists, sandboxed JavaScript **Extensions** with a built-in catalogue, Hackvertor-style `<@base64>…<@/base64>` tags, an out-of-band listener for `{{oob}}`, and an AI **Assistant** that can explain traffic or enumerate a target while you watch. Select a strange error in any message and press `Alt+E`: Belchy says what it means, which technology is likely behind it and three things to try next, with session values hidden from the model. The **Payload helper** takes a filter in your own words (“quotes are escaped, 40 characters maximum”) and returns payloads that Belchy has checked against it, ready for Intruder.
+**Utilities:** Decoder (chained encodings and hashes), Comparer (two items line by line, or up to 20 answers field by field: one column each, only what differs), Organizer (parked requests with notes), Wordlists, sandboxed JavaScript **Extensions** with a built-in catalogue, Hackvertor-style `<@base64>…<@/base64>` tags, an out-of-band listener for `{{oob}}`, and an AI **Assistant** that can explain traffic or enumerate a target while you watch. Select a strange error in any message and press `Alt+E`: Belchy says what it means, which technology is likely behind it and three things to try next, with session values hidden from the model. The **Payload helper** takes a filter in your own words (“quotes are escaped, 40 characters maximum”) and returns payloads that Belchy has checked against it, ready for Intruder.
 
 ## Custom actions
 
@@ -348,6 +350,7 @@ Stored bodies are capped at 12 MB per response and 3 MB per request, because of 
 | Toggle intercept | Ctrl+Shift+I |
 | Forward / Drop | Ctrl+Enter / Ctrl+D |
 | Send to Repeater / Intruder | Ctrl+R / Ctrl+I |
+| Save the request as a finding (History, Sitemap, Repeater) | Ctrl+Shift+S |
 | Send (Repeater), start attack, run macro | Ctrl+Enter |
 | New / close Repeater tab | Ctrl+T / Ctrl+W |
 | Test a custom action (in its editor) | Ctrl+Enter |
@@ -359,6 +362,7 @@ Stored bodies are capped at 12 MB per response and 3 MB per request, because of 
 ```
 src-tauri/src/
   proxy.rs        listener, CONNECT + TLS MITM, intercept flow, WebSocket tunnel, /api/status for the extension
+  stoprules.rs    "stop only what matches": the rules Intercept checks before it holds a message
   client.rs       upstream HTTP/1.1 + HTTP/2 client with a keep-alive pool (shared by every tool)
   http.rs/http2.rs  HTTP/1.x parsing and body decoding; hand-written HTTP/2 client
   impersonate.rs  Chrome TLS ClientHello + HTTP/2 fingerprint
@@ -371,11 +375,14 @@ src-tauri/src/
   nuclei.rs       native Nuclei template runner
   authtest.rs     sends changed copies of a login request (JWT and OAuth tests) and compares the answers
   apidoc.rs       reads the client's API file and compares it with the traffic;  apispec.rs builds one from the traffic
+  apiimport.rs    Insomnia, HAR, files split in parts and documentation pages;  apitry.rs sends and judges single endpoints
   apichain.rs     which endpoint gives the IDs another one needs, and calling them in that order;  apisend.rs sends
   apiteach.rs     learns what an endpoint needs from its error messages
   apicrawl.rs     follows links and IDs in API answers to new endpoints;  apigrid.rs finds the methods nobody tried on each resource
   paramqueue.rs   hidden parameter discovery over every captured request
   certs.rs, tokenauth.rs  client certificates: files, the Windows store and PKCS#11 tokens; certprompt.rs asks for one
+  testcases.rs    test cases: the requests of a feature, the AI's cases and their edits
+  proofs.rs       findings page: saved requests as proof, sending them again, report text
   untouched.rs    links, buttons and forms on visited pages that no request in History matches
   cvescan.rs      known vulnerabilities by version: versions.rs reads them, cvedb.rs is the offline CVE list (examples/cvepack.rs builds it)
   captcha.rs      challenge detection and the CAPTCHA pause

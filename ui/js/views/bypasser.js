@@ -157,8 +157,8 @@ export function init(root) {
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Results'), h('div', { class: 'progress byp-progress' }, progressBar), statusEl),
     table.el);
 
-  reqPane = createMessagePane({ title: 'Request', empty: 'Select a result', storeKey: 'byp-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'byp-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => target }) });
+  reqPane = createMessagePane({ title: 'Request', empty: 'Select a result', storeKey: 'byp-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: () => target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select a result', storeKey: 'byp-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, request: () => reqPane.text(), target: () => target }) });
   table.link(reqPane, respPane);
   const detail = h('div', { class: 'card byp-detail' }, split([reqPane.el, respPane.el], { dir: 'h', key: 'byp-msg' }));
 

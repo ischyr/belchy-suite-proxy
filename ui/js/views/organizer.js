@@ -131,8 +131,8 @@ export function init(root) {
   delBtn = h('button', { class: 'btn ghost sm danger', disabled: true, onclick: () => selected != null && del([selected]) }, iconEl('trash'), 'Delete');
   const detailHead = h('div', { class: 'org-detail-head' }, noteIn, h('div', { class: 'spacer' }), repBtn, intrBtn, delBtn);
 
-  reqPane = createMessagePane({ title: 'Request', waiting: 'No request to show yet', empty: 'Select a parked request', storeKey: 'org-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (current && current.target) || null }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'No response', storeKey: 'org-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => (current && current.target) || null }) });
+  reqPane = createMessagePane({ title: 'Request', waiting: 'No request to show yet', empty: 'Select a parked request', storeKey: 'org-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: () => (current && current.target) || null }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'No response', storeKey: 'org-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, request: () => reqPane.text(), target: () => (current && current.target) || null }) });
   const detail = h('div', { class: 'org-detail' }, detailHead, split([reqPane.el, respPane.el], { dir: 'h', key: 'org-msg' }));
 
   root.append(split([side, detail], { dir: 'h', key: 'org-main', initial: 0.26 }));

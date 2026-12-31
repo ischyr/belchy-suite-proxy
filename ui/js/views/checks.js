@@ -11,6 +11,7 @@ import { on, emit, state } from '../store.js';
 import { saveSettings, sendRequestToRepeater, sendRequestToFuzzer, saveText, draftCheck } from '../actions.js';
 import { viewerMenu } from '../menus.js';
 import { openSnapshotDialog, evidenceBlock, highlightFor } from '../snapshot.js';
+import { saveIssue } from '../findingsave.js';
 import { buildCoverage, TOOL_LABEL } from '../audit-coverage.js';
 import { noteView, registerKind, registerSource, sevBadge } from '../recent.js';
 
@@ -426,6 +427,7 @@ async function showIssue(row, at = null) {
   shown.body = h('div', {});
   detailEl.replaceChildren(
     h('div', { class: 'iss-head' }, h('span', { class: `sev sev-${i.severity}` }, SEV_LABEL[i.severity]), h('span', { class: 'iss-name' }, i.name), h('div', { class: 'spacer' }),
+      h('button', { class: 'btn sm', title: 'You checked it: keep it, with its request, on the Findings page', onclick: () => saveIssue(shown.place) }, iconEl('proof'), 'Save as finding'),
       h('button', { class: 'btn sm', title: 'Have the AI write a YAML check from this finding so future scans catch it', onclick: () => draftCheck({ issueId: shown.place, title: i.name }) }, iconEl('spark'), 'Turn into check')),
     ...(shown.list ? [shown.list.el] : []), shown.body);
   showPlace(v);
@@ -511,6 +513,7 @@ function placeMenu(row, p, e) {
     { header: pathOf(row, p.url) },
     { label: 'Send to Repeater', action: async () => { const v = await invoke('issue_get', { id: p.id }); v && sendRequestToRepeater(v.issue.target, v.request.raw, row.name); } },
     { label: 'Send to Fuzzer', action: async () => { const v = await invoke('issue_get', { id: p.id }); v && sendRequestToFuzzer(v.issue.target, v.request.raw); } },
+    { label: 'Save as finding…', action: () => saveIssue(p.id) },
     p.entry_id != null && { label: 'Show in History', action: () => { emit('navigate', 'history'); emit('history:reveal', p.entry_id); } },
     { label: 'Copy URL', action: () => copyText(p.url) },
     { sep: true },
@@ -551,6 +554,7 @@ function issueMenu(row, e) {
     { label: 'Send to Repeater', action: async () => { const v = await invoke('issue_get', { id: row.id }); v && sendRequestToRepeater(v.issue.target, v.request.raw, row.name); } },
     { label: 'Send to Fuzzer', action: async () => { const v = await invoke('issue_get', { id: row.id }); v && sendRequestToFuzzer(v.issue.target, v.request.raw); } },
     row.addresses > 1 ? { label: `Copy all ${addressCount(row)} URLs`, action: async () => copyText((await fetchPlaces(row)).map((p) => p.url).join('\n')) } : { label: 'Copy URL', action: () => copyText(row.url) },
+    { label: 'Save as finding…', action: () => saveIssue(row.id) },
     { label: 'Turn into check (AI)…', action: () => draftCheck({ issueId: row.id, title: row.name }) },
     { label: 'Evidence snapshot…', action: async () => { if (await openSnapshotDialog({ issueId: row.id, title: row.name, highlight: highlightFor(row.payload) }) && table.selected()?.id === row.id) showIssue(row); } },
     { sep: true },
@@ -747,8 +751,8 @@ export function init(root) {
     table.el);
   detailEl = h('div', { class: 'iss-detail' }, es.note('No issue to show yet'));
   table.link((s) => { if (table.selectedId == null) { detailEl.replaceChildren(es.note(s === 'idle' ? 'No issue to show yet' : 'Select an issue')); shown = null; } });
-  reqPane = createMessagePane({ title: 'Request', waiting: 'No request yet', empty: 'Select an issue', storeKey: 'iss-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', target: () => (table.selected() || {}).target }) });
-  respPane = createMessagePane({ title: 'Response', empty: 'Select an issue', storeKey: 'iss-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', request: () => reqPane.text(), target: () => (table.selected() || {}).target }) });
+  reqPane = createMessagePane({ title: 'Request', waiting: 'No request yet', empty: 'Select an issue', storeKey: 'iss-req', menu: (e) => viewerMenu(e, { pane: reqPane, kind: 'request', pair: () => respPane, target: () => (table.selected() || {}).target }) });
+  respPane = createMessagePane({ title: 'Response', empty: 'Select an issue', storeKey: 'iss-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: respPane, kind: 'response', pair: () => reqPane, request: () => reqPane.text(), target: () => (table.selected() || {}).target }) });
   table.link(reqPane, respPane);
   const bottom = split([h('div', { class: 'card iss-card' }, detailEl), split([reqPane.el, respPane.el], { dir: 'h', key: 'iss-msg' })], { dir: 'h', key: 'iss-h', initial: 0.3 });
   const issuesView = h('div', { class: 'subview', 'data-m': 'issues' }, split([issuesCard, bottom], { dir: 'v', key: 'iss-v', initial: 0.45 }));
@@ -788,8 +792,8 @@ export function init(root) {
     ]),
     rowClass: (r) => (r.issue != null ? 'chk-log-hit' : r.status == null ? 'chk-log-err' : ''),
   });
-  logReqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'scanlog-req', menu: (e) => viewerMenu(e, { pane: logReqPane, kind: 'request', target: () => (logTable.selected() || {}).target }) });
-  logRespPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'scanlog-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: logRespPane, kind: 'response', request: () => logReqPane.text(), target: () => (logTable.selected() || {}).target }) });
+  logReqPane = createMessagePane({ title: 'Request', empty: 'Select a request', storeKey: 'scanlog-req', menu: (e) => viewerMenu(e, { pane: logReqPane, kind: 'request', pair: () => logRespPane, target: () => (logTable.selected() || {}).target }) });
+  logRespPane = createMessagePane({ title: 'Response', empty: 'Select a request', storeKey: 'scanlog-resp', renderable: true, menu: (e) => viewerMenu(e, { pane: logRespPane, kind: 'response', pair: () => logReqPane, request: () => logReqPane.text(), target: () => (logTable.selected() || {}).target }) });
   logTable.link(logReqPane, logRespPane);
   const logCard = h('div', { class: 'card' },
     h('div', { class: 'card-head results-head' }, h('span', { class: 'card-title' }, 'Scan log'), logScanText, h('div', { class: 'spacer' }), logStopBtn),
